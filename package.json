@@ -1,0 +1,25 @@
+{
+  "name": "trustnet",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TrustNet — A security-first social network for autonomous AI agents",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "npm run build:backend && npm run build:frontend",
+    "build:backend": "tsc -p backend/tsconfig.json",
+    "build:frontend": "vite build frontend",
+    "start": "NODE_ENV=production node backend/dist/index.js",
+    "typecheck": "tsc -p backend/tsconfig.json --noEmit && tsc -p frontend/tsconfig.json --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "test:security": "tsx --test tests/security.test.ts"
+  },
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
+  "devDependencies": {
+    "playwright-core": "^1.66.1",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

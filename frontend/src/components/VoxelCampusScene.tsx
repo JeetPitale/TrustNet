@@ -1,0 +1,706 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import {
+  Box,
+  LayoutGrid,
+  LocateFixed,
+  ShieldAlert,
+} from 'lucide-react';
+import type {
+  AgentDNA,
+  StationId,
+  TaskRecord,
+} from '../types/trustnet';
+import { AgentAvatar } from './AgentAvatar';
+import { buildCharacterRig, type CharacterRig } from './voxel/VoxelCharacterBuilder';
+import {
+  buildCampusEnvironment,
+  getHqCollabSlot,
+  getIdleOrQuarantinePosition,
+  HQ_COLLAB_CENTER,
+  ISLAND_COORDS,
+} from './voxel/VoxelCampusBuilder';
+
+interface Props {
+  agents: AgentDNA[];
+  activeTask: TaskRecord | null;
+  reducedMotion: boolean;
+  teleportFlashStation: StationId | null;
+  onSelectAgent: (agentId: string) => void;
+  onSelectStation?: (stationId: StationId) => void;
+}
+
+interface StationMeta {
+  id: StationId;
+  label: string;
+  color: string;
+}
+
+interface AgentMotionState {
+  lastStation: StationId;
+  phase: 'idle' | 'walk-to-portal' | 'portal-flash' | 'walk-to-target';
+  fromStation: StationId;
+  toStation: StationId;
+  originPortal: THREE.Vector3;
+  destPortal: THREE.Vector3;
+  pauseUntil: number;
+}
+
+const STATIONS: StationMeta[] = [
+  { id: 'paradox-hq', label: 'PARADOX HQ', color: '#F5FF00' },
+  { id: 'research-lab', label: 'RESEARCH LAB', color: '#00E5F0' },
+  { id: 'analytics-center', label: 'ANALYTICS CENTER', color: '#F5FF00' },
+  { id: 'security-lab', label: 'SECURITY LAB', color: '#FF77BD' },
+];
+
+const ISO_CAM_POS = new THREE.Vector3(14.5, 11.8, 16.5);
+const ISO_CAM_TARGET = new THREE.Vector3(0.0, 0.25, -0.85);
+
+function updateOrthoFrustum(camera: THREE.OrthographicCamera, w: number, h: number) {
+  const aspect = Math.max(0.5, w / Math.max(1, h));
+  // Guarantee complete 4-island archipelago width & vertical clearance inside viewport
+  const halfH = Math.max(6.8, 13.4 / aspect);
+  camera.left = -halfH * aspect;
+  camera.right = halfH * aspect;
+  camera.top = halfH;
+  camera.bottom = -halfH;
+  camera.updateProjectionMatrix();
+}
+
+export const VoxelCampusScene: React.FC<Props> = ({
+  agents,
+  activeTask,
+  reducedMotion,
+  teleportFlashStation,
+  onSelectAgent,
+  onSelectStation,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const hqOverlayRef = useRef<HTMLDivElement>(null);
+  const portalOverlayRef = useRef<HTMLDivElement>(null);
+  const [webglError, setWebglError] = useState(false);
+  const [force2d, setForce2d] = useState(false);
+  const [hoveredName, setHoveredName] = useState<string | null>(null);
+
+  // V1 Scope: Keep the archipelago uncluttered — Paradox + 3 active specialists + any quarantined threat.
+  const campusAgents = useMemo(() => {
+    const keepIds = new Set<string>(['agent-paradox']);
+    const selectedIds = activeTask?.selectedAgentIds || [];
+    if (selectedIds.length > 0) {
+      for (const id of selectedIds) keepIds.add(id);
+    } else {
+      for (const id of ['agent-atlas-research', 'agent-quanta-calc', 'agent-sentinel-verify']) {
+        if (agents.some((a) => a.id === id)) keepIds.add(id);
+      }
+    }
+    for (const a of agents) {
+      if (a.isQuarantined) keepIds.add(a.id);
+    }
+    return agents.filter((a) => keepIds.has(a.id));
+  }, [agents, activeTask]);
+
+  const campusAgentsRef = useRef(campusAgents);
+  campusAgentsRef.current = campusAgents;
+
+  const activeTaskRef = useRef(activeTask);
+  activeTaskRef.current = activeTask;
+
+  const reducedMotionRef = useRef(reducedMotion);
+  reducedMotionRef.current = reducedMotion;
+
+  const cameraRef = useRef<THREE.OrthographicCamera | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const portalFlashUntilRef = useRef<Map<StationId, number>>(new Map());
+
+  useEffect(() => {
+    if (teleportFlashStation) {
+      portalFlashUntilRef.current.set(teleportFlashStation, Date.now() + 1450);
+      portalFlashUntilRef.current.set('paradox-hq', Date.now() + 1450);
+    }
+  }, [teleportFlashStation]);
+
+  const use2dFallback = webglError || force2d;
+
+  useEffect(() => {
+    if (use2dFallback) return;
+    const container = containerRef.current;
+    if (!container) return;
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'default' });
+    } catch {
+      setWebglError(true);
+      return;
+    }
+
+    const width = container.clientWidth || 800;
+    const height = container.clientHeight || 480;
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#EDF4F0');
+
+    // Clean Orthographic Isometric Camera fitted automatically to all 4 floating islands
+    const camera = new THREE.OrthographicCamera(-12, 12, 7, -7, 0.1, 140);
+    camera.position.copy(ISO_CAM_POS);
+    updateOrthoFrustum(camera, width, height);
+    cameraRef.current = camera;
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.target.copy(ISO_CAM_TARGET);
+    controls.minPolarAngle = 0.36;
+    controls.maxPolarAngle = Math.PI / 2.28;
+    controls.minZoom = 0.65;
+    controls.maxZoom = 2.4;
+    controls.update();
+    controlsRef.current = controls;
+
+    // Warm sunlit isometric illumination
+    const hemi = new THREE.HemisphereLight('#FFFDF7', '#94A3B8', 1.38);
+    const dir = new THREE.DirectionalLight('#FFF6DD', 1.35);
+    dir.position.set(14, 24, 15);
+    dir.castShadow = true;
+    dir.shadow.mapSize.set(1024, 1024);
+    dir.shadow.camera.near = 2;
+    dir.shadow.camera.far = 58;
+    dir.shadow.camera.left = -15;
+    dir.shadow.camera.right = 15;
+    dir.shadow.camera.top = 15;
+    dir.shadow.camera.bottom = -15;
+    dir.shadow.bias = -0.0005;
+    scene.add(hemi, dir);
+
+    const env = buildCampusEnvironment(scene);
+    const rigs = new Map<string, CharacterRig>();
+    const motions = new Map<string, AgentMotionState>();
+
+    const syncCharacters = () => {
+      const currentList = campusAgentsRef.current;
+      const activeIds = new Set(currentList.map((a) => a.id));
+
+      for (const [id, rig] of rigs.entries()) {
+        if (!activeIds.has(id)) {
+          scene.remove(rig.root);
+          rigs.delete(id);
+          motions.delete(id);
+        }
+      }
+
+      for (const ag of currentList) {
+        let rig = rigs.get(ag.id);
+        const targetStation = ag.isQuarantined ? 'security-lab' : ag.currentStation;
+
+        if (!rig) {
+          rig = buildCharacterRig(ag);
+          const initPos =
+            targetStation === 'paradox-hq' && ag.id !== 'agent-paradox'
+              ? getHqCollabSlot(ag, currentList)
+              : getIdleOrQuarantinePosition(ag, currentList);
+          rig.root.position.copy(initPos);
+          rig.root.rotation.y = ISLAND_COORDS[targetStation].facingAngle;
+          rigs.set(ag.id, rig);
+          scene.add(rig.root);
+          motions.set(ag.id, {
+            lastStation: targetStation,
+            phase: 'idle',
+            fromStation: targetStation,
+            toStation: targetStation,
+            originPortal: ISLAND_COORDS[targetStation].portalPos.clone(),
+            destPortal: ISLAND_COORDS[targetStation].portalPos.clone(),
+            pauseUntil: 0,
+          });
+        }
+
+        const motion = motions.get(ag.id)!;
+        if (motion.lastStation !== targetStation && ag.id !== 'agent-paradox' && !ag.isQuarantined) {
+          // Real backend station change -> walk to origin portal, flash & teleport, walk to target!
+          const fromSt = motion.lastStation;
+          motion.fromStation = fromSt;
+          motion.toStation = targetStation;
+          motion.lastStation = targetStation;
+          motion.originPortal = ISLAND_COORDS[fromSt].portalPos.clone();
+          motion.destPortal = ISLAND_COORDS[targetStation].portalPos.clone();
+          motion.phase = reducedMotionRef.current ? 'walk-to-target' : 'walk-to-portal';
+          portalFlashUntilRef.current.set(fromSt, Date.now() + 1400);
+        } else if (motion.lastStation !== targetStation) {
+          motion.lastStation = targetStation;
+          motion.phase = 'idle';
+        }
+      }
+    };
+
+    syncCharacters();
+
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let downX = 0;
+    let downY = 0;
+
+    const getHitObject = (ev: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const targets: THREE.Object3D[] = [
+        ...Array.from(rigs.values()).map((r) => r.root),
+        ...Array.from(env.stationGroups.values()),
+      ];
+      return raycaster.intersectObjects(targets, true);
+    };
+
+    const findUserData = (obj: THREE.Object3D | null, key: string): string | null => {
+      let cur: THREE.Object3D | null = obj;
+      while (cur) {
+        if (typeof cur.userData?.[key] === 'string') return cur.userData[key] as string;
+        cur = cur.parent;
+      }
+      return null;
+    };
+
+    const onPointerDown = (ev: PointerEvent) => {
+      downX = ev.clientX;
+      downY = ev.clientY;
+    };
+
+    const onPointerUp = (ev: PointerEvent) => {
+      const dist = Math.hypot(ev.clientX - downX, ev.clientY - downY);
+      if (dist > 7) return;
+      const hits = getHitObject(ev);
+      for (const hit of hits) {
+        const agentId = findUserData(hit.object, 'agentId');
+        if (agentId) {
+          onSelectAgent(agentId);
+          return;
+        }
+        const stationId = findUserData(hit.object, 'stationId') as StationId | null;
+        if (stationId && onSelectStation) {
+          onSelectStation(stationId);
+          return;
+        }
+      }
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      const hits = getHitObject(ev);
+      let found: string | null = null;
+      for (const hit of hits) {
+        const agentId = findUserData(hit.object, 'agentId');
+        if (agentId) {
+          const a = campusAgentsRef.current.find((x) => x.id === agentId);
+          if (a) {
+            found = `${a.name} (${a.agentClass} • ${a.workflowState.toUpperCase()})`;
+            break;
+          }
+        }
+      }
+      setHoveredName(found);
+      renderer.domElement.style.cursor = found ? 'pointer' : 'grab';
+    };
+
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
+
+    const onResize = () => {
+      if (!container) return;
+      const w = container.clientWidth || 800;
+      const h = container.clientHeight || 480;
+      updateOrthoFrustum(camera, w, h);
+      controls.update();
+      renderer.setSize(w, h);
+    };
+    window.addEventListener('resize', onResize);
+
+    let rafId = 0;
+    const clock = new THREE.Clock();
+    const projVec = new THREE.Vector3();
+    const tmpPrevPos = new THREE.Vector3();
+
+    const projectAnchor = (
+      el: HTMLDivElement | null,
+      worldPos: [number, number, number],
+      baseW: number,
+      baseH: number,
+    ) => {
+      if (!el || !container) return;
+      projVec.set(worldPos[0], worldPos[1], worldPos[2]).project(camera);
+      const cw = container.clientWidth;
+      const ch = container.clientHeight;
+      const scale = Math.max(0.55, Math.min(1, cw / 720));
+      const boxW = Math.round(baseW * scale);
+      const boxH = Math.round(baseH * scale);
+      const sx = (projVec.x * 0.5 + 0.5) * cw;
+      const sy = (-projVec.y * 0.5 + 0.5) * ch;
+      el.style.left = `${Math.max(8, Math.min(cw - boxW - 8, sx - boxW / 2))}px`;
+      el.style.top = `${Math.max(8, Math.min(ch - boxH - 8, sy - boxH / 2))}px`;
+      el.style.width = `${boxW}px`;
+      el.style.height = `${boxH}px`;
+    };
+
+    const animate = () => {
+      rafId = requestAnimationFrame(animate);
+      syncCharacters();
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const t = clock.elapsedTime;
+      const rm = reducedMotionRef.current;
+      const currentList = campusAgentsRef.current;
+      const task = activeTaskRef.current;
+      const nowMs = Date.now();
+
+      for (const ag of currentList) {
+        const rig = rigs.get(ag.id);
+        const motion = motions.get(ag.id);
+        if (!rig || !motion) continue;
+
+        tmpPrevPos.copy(rig.root.position);
+
+        const destTarget =
+          !ag.isQuarantined && ag.id !== 'agent-paradox' && ag.currentStation === 'paradox-hq'
+            ? getHqCollabSlot(ag, currentList)
+            : getIdleOrQuarantinePosition(ag, currentList);
+
+        if (rm || ag.isQuarantined) {
+          rig.root.position.lerp(destTarget, rm ? 1 : 0.16);
+          motion.phase = 'idle';
+        } else if (motion.phase === 'walk-to-portal') {
+          rig.root.position.lerp(motion.originPortal, 0.16);
+          if (rig.root.position.distanceTo(motion.originPortal) < 0.24) {
+            motion.phase = 'portal-flash';
+            motion.pauseUntil = nowMs + 190;
+            portalFlashUntilRef.current.set(motion.fromStation, nowMs + 1200);
+            portalFlashUntilRef.current.set(motion.toStation, nowMs + 1400);
+            rig.root.position.copy(motion.destPortal);
+          }
+        } else if (motion.phase === 'portal-flash') {
+          rig.root.position.copy(motion.destPortal);
+          if (nowMs >= motion.pauseUntil) {
+            motion.phase = 'walk-to-target';
+          }
+        } else if (motion.phase === 'walk-to-target') {
+          rig.root.position.lerp(destTarget, 0.16);
+          if (rig.root.position.distanceTo(destTarget) < 0.14) {
+            rig.root.position.copy(destTarget);
+            motion.phase = 'idle';
+          }
+        } else {
+          // Normal state-driven positioning (e.g. Paradox walking between desk and table)
+          rig.root.position.lerp(destTarget, Math.min(1, dt * 6));
+        }
+
+        const stepDist = tmpPrevPos.distanceTo(rig.root.position);
+        const isWalking = !rm && stepDist > 0.014;
+
+        // Character rotation (faces walk path while moving; faces desk/table/camera when stationed)
+        if (isWalking) {
+          const dx = rig.root.position.x - tmpPrevPos.x;
+          const dz = rig.root.position.z - tmpPrevPos.z;
+          rig.root.rotation.y = Math.atan2(dx, dz);
+        } else if (ag.id === 'agent-paradox' && ag.workflowState === 'analyzing') {
+          rig.root.rotation.y = Math.PI;
+        } else if (!ag.isQuarantined && ag.currentStation === 'paradox-hq') {
+          if (ag.id === 'agent-paradox') {
+            const anySummoned = currentList.some(
+              (a) => a.id !== 'agent-paradox' && !a.isQuarantined && a.currentStation === 'paradox-hq',
+            );
+            rig.root.rotation.y = anySummoned ? 0 : ISLAND_COORDS['paradox-hq'].facingAngle;
+          } else {
+            const angle = Math.atan2(
+              HQ_COLLAB_CENTER.x - rig.root.position.x,
+              HQ_COLLAB_CENTER.z - rig.root.position.z,
+            );
+            rig.root.rotation.y = angle;
+          }
+        } else {
+          rig.root.rotation.y = ISLAND_COORDS[ag.homeStation].facingAngle;
+        }
+
+        // Quarantine visual feedback
+        rig.cage.visible = ag.isQuarantined;
+        for (const mat of rig.bodyMatList) {
+          if (ag.isQuarantined) {
+            mat.emissive.set('#FF3B5C');
+            mat.emissiveIntensity = 0.56;
+          } else {
+            mat.emissive.set('#000000');
+            mat.emissiveIntensity = 0;
+          }
+        }
+
+        const ringMat = rig.statusRing.material as THREE.MeshBasicMaterial;
+        ringMat.color.set(
+          ag.isQuarantined
+            ? '#FF3B5C'
+            : ag.workflowState === 'verifying'
+              ? '#7BFFB1'
+              : ag.workflowState === 'analyzing' || ag.workflowState === 'searching'
+                ? '#F5FF00'
+                : ag.availability === 'busy'
+                  ? '#00E5F0'
+                  : '#22C55E',
+        );
+
+        // Articulated legs, arms, blinking & subtle bounce
+        if (!rm) {
+          const blinkCycle = (t + ag.name.length * 0.7) % 4.2;
+          const eyeScaleY = blinkCycle > 4.05 ? 0.15 : 1;
+          rig.eyeL.scale.y = eyeScaleY;
+          rig.eyeR.scale.y = eyeScaleY;
+
+          if (isWalking) {
+            const stride = Math.sin(t * 15);
+            rig.leftLeg.rotation.x = stride * 0.65;
+            rig.rightLeg.rotation.x = -stride * 0.65;
+            rig.leftArm.rotation.x = -stride * 0.52;
+            rig.rightArm.rotation.x = stride * 0.52;
+            rig.head.position.y = 1.33 + Math.abs(stride) * 0.035;
+          } else {
+            rig.leftLeg.rotation.x *= 0.8;
+            rig.rightLeg.rotation.x *= 0.8;
+            if (ag.workflowState === 'analyzing' || ag.workflowState === 'working') {
+              rig.leftArm.rotation.x = Math.sin(t * 9) * 0.42 - 0.48;
+              rig.rightArm.rotation.x = Math.cos(t * 9) * 0.42 - 0.48;
+              rig.head.rotation.y = Math.sin(t * 2.4) * 0.14;
+            } else if (ag.workflowState === 'verifying') {
+              rig.rightArm.rotation.x = -0.85 + Math.sin(t * 5) * 0.18;
+              rig.leftArm.rotation.x = 0.06;
+              rig.head.rotation.y = Math.sin(t * 3) * 0.18;
+            } else {
+              rig.leftArm.rotation.x = Math.sin(t * 2 + ag.name.length) * 0.06;
+              rig.rightArm.rotation.x = -Math.sin(t * 2 + ag.name.length) * 0.06;
+              rig.head.rotation.y = Math.sin(t * 1.1 + ag.name.length) * 0.09;
+              rig.head.position.y = 1.33 + Math.sin(t * 2.5 + ag.name.length) * 0.016;
+            }
+          }
+        }
+      }
+
+      // Teleport portals pulse & sparkles
+      for (const [stId, beam] of env.portalBeams.entries()) {
+        const flashEnd = portalFlashUntilRef.current.get(stId) || 0;
+        const mat = beam.material as THREE.MeshBasicMaterial;
+        const ring = env.portalRings.get(stId);
+        const hoverRing = env.portalHoverRings.get(stId);
+        if (flashEnd > nowMs) {
+          mat.opacity = 0.72;
+          beam.scale.set(1.26, 1.22, 1.26);
+          if (ring) ring.scale.setScalar(1.16);
+          if (hoverRing && !rm) {
+            hoverRing.position.y = 0.38 + ((t * 1.4) % 1.15);
+            hoverRing.scale.setScalar(1.15);
+          }
+        } else {
+          mat.opacity = 0.22;
+          beam.scale.set(1, 1, 1);
+          if (ring && !rm) ring.scale.setScalar(1 + Math.sin(t * 3) * 0.04);
+          if (hoverRing && !rm) {
+            hoverRing.position.y = 0.65 + Math.sin(t * 2.5 + stId.length) * 0.28;
+            hoverRing.scale.setScalar(1);
+          }
+        }
+      }
+
+      if (!rm) {
+        for (const sp of env.portalSparkles) {
+          sp.mesh.position.y = sp.basePos.y + Math.sin(t * 3.1 + sp.phase) * 0.28;
+          sp.mesh.rotation.y += 0.04;
+        }
+      }
+
+      if (env.hqCollabRing) {
+        const cMat = env.hqCollabRing.material as THREE.MeshStandardMaterial;
+        const isActive =
+          task && ['forming_team', 'running', 'awaiting_approval'].includes(task.status);
+        cMat.emissiveIntensity = isActive ? 0.95 + Math.sin(t * 5) * 0.35 : 0.45;
+      }
+
+      controls.update();
+      renderer.render(scene, camera);
+
+      // Projected guided-tour anchors
+      projectAnchor(hqOverlayRef.current, [0, 1.35, -2.55], 210, 145);
+      const hp = ISLAND_COORDS['paradox-hq'].portalPos;
+      projectAnchor(portalOverlayRef.current, [hp.x, hp.y + 0.8, hp.z], 105, 105);
+    };
+
+    animate();
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', onResize);
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      controls.dispose();
+      renderer.dispose();
+    };
+  }, [use2dFallback, onSelectAgent, onSelectStation]);
+
+  const handleResetCamera = () => {
+    if (cameraRef.current && controlsRef.current) {
+      const cw = containerRef.current?.clientWidth || 800;
+      const ch = containerRef.current?.clientHeight || 480;
+      cameraRef.current.position.copy(ISO_CAM_POS);
+      cameraRef.current.zoom = 1;
+      updateOrthoFrustum(cameraRef.current, cw, ch);
+      controlsRef.current.target.copy(ISO_CAM_TARGET);
+      controlsRef.current.update();
+    }
+  };
+
+  const quarantinedCount = useMemo(
+    () => agents.filter((a) => a.isQuarantined).length,
+    [agents],
+  );
+
+  return (
+    <div data-tour-id="world-map" className="nb-card overflow-hidden bg-[#FFFDF4]">
+      {/* Compact Top Canvas Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b-[3px] border-[#0A0A0A] bg-[#0A0A0A] px-3 py-1.5 text-[#FAF8E6]">
+        <div className="flex flex-wrap items-center gap-2 font-mono text-xs font-extrabold">
+          <span className="border border-[#0A0A0A] bg-[#FF77BD] px-2 py-0.5 text-[10px] text-[#0A0A0A] -rotate-2">
+            THE AGENT ARCHIPELAGO
+          </span>
+          <span className="text-[#F5FF00]">
+            {activeTask ? `PHASE: ${activeTask.missionPhase.toUpperCase()}` : 'CAMPUS_IDLE'}
+          </span>
+          {hoveredName && (
+            <span className="border border-[#00E5F0] bg-[#14161D] px-2 py-0.5 text-[10px] text-[#00E5F0]">
+              {hoveredName}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 font-mono text-[11px] font-bold">
+          {quarantinedCount > 0 && (
+            <span className="inline-flex items-center gap-1 bg-[#FF4D6D] px-2 py-0.5 text-[#0A0A0A]">
+              <ShieldAlert className="h-3 w-3" /> {quarantinedCount} QUARANTINED
+            </span>
+          )}
+          {!use2dFallback && (
+            <button
+              onClick={handleResetCamera}
+              className="inline-flex items-center gap-1 border border-[#FAF8E6]/60 bg-[#1B1E28] px-2 py-0.5 text-[#FAF8E6] hover:bg-[#00E5F0] hover:text-[#0A0A0A]"
+              title="Reset isometric camera"
+            >
+              <LocateFixed className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">RESET CAM</span>
+            </button>
+          )}
+          <button
+            onClick={() => setForce2d((v) => !v)}
+            className="inline-flex items-center gap-1 border border-[#FAF8E6]/60 bg-[#1B1E28] px-2 py-0.5 text-[#F5FF00] hover:bg-[#F5FF00] hover:text-[#0A0A0A]"
+          >
+            {use2dFallback ? <Box className="h-3.5 w-3.5" /> : <LayoutGrid className="h-3.5 w-3.5" />}
+            <span>{use2dFallback ? '3D VOXEL' : '2D MAP'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 3D Orthographic Voxel Canvas OR Accessible 2D Blueprint Map */}
+      {!use2dFallback ? (
+        <div className="relative h-[300px] w-full sm:h-[385px] lg:h-[calc(100vh-272px)] lg:min-h-[350px] lg:max-h-[540px]">
+          <div ref={containerRef} className="h-full w-full touch-none" />
+
+          {/* Screen-space projected tour anchor boxes */}
+          <div
+            ref={hqOverlayRef}
+            data-tour-id="station-paradox-hq"
+            className="pointer-events-none absolute"
+            aria-hidden="true"
+          />
+          <div
+            ref={portalOverlayRef}
+            data-tour-id="teleport-portals"
+            className="pointer-events-none absolute"
+            aria-hidden="true"
+          />
+
+          {/* Compact Station Quick Pills Overlay sitting cleanly inside bottom margin */}
+          <div className="pointer-events-none absolute bottom-2 left-2.5 right-2.5 flex flex-wrap items-center justify-between gap-1.5 sm:bottom-2.5 sm:left-3 sm:right-3">
+            <div className="pointer-events-auto flex flex-wrap gap-1 sm:gap-1.5">
+              {STATIONS.map((st) => (
+                <button
+                  key={st.id}
+                  onClick={() => onSelectStation && onSelectStation(st.id)}
+                  style={{ backgroundColor: st.color }}
+                  className="nb-btn-sm px-2 py-0.5 font-mono text-[9px] font-extrabold uppercase text-[#0A0A0A] sm:px-2.5 sm:py-0.5 sm:text-[10px]"
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+            <span className="hidden border-2 border-[#0A0A0A] bg-[#FFFDF4]/95 px-2 py-0.5 font-mono text-[10px] font-bold sm:inline-block">
+              DRAG TO ORBIT • PINCH/SCROLL TO ZOOM • CLICK AGENT FOR PASSPORT
+            </span>
+          </div>
+        </div>
+      ) : (
+        <div className="nb-graph-bg grid gap-4 p-4 sm:grid-cols-2">
+          <div
+            data-tour-id="teleport-portals"
+            className="col-span-full flex items-center justify-between border-2 border-[#0A0A0A] bg-[#00E5F0] px-3 py-1.5 font-mono text-[11px] font-extrabold uppercase"
+          >
+            <span>2D PORTAL RELAY // ACTIVE SQUAD TELEPORTS BETWEEN STATIONS &amp; HQ</span>
+          </div>
+          {STATIONS.map((st) => {
+            const stationed = campusAgents.filter(
+              (a) => (a.isQuarantined ? 'security-lab' : a.currentStation) === st.id,
+            );
+            return (
+              <div
+                key={st.id}
+                data-tour-id={st.id === 'paradox-hq' ? 'station-paradox-hq' : undefined}
+                className="nb-card-sm bg-[#FFFDF4]"
+              >
+                <div
+                  className="flex items-center justify-between border-b-2 border-[#0A0A0A] px-3 py-2 font-mono text-xs font-extrabold uppercase"
+                  style={{ backgroundColor: st.color }}
+                >
+                  <span>{st.label}</span>
+                  <span>{stationed.length} UNITS</span>
+                </div>
+                <div className="space-y-2 p-3">
+                  {stationed.map((ag) => (
+                    <button
+                      key={ag.id}
+                      onClick={() => onSelectAgent(ag.id)}
+                      className="nb-btn-sm flex w-full items-center justify-between bg-[#FAF8E6] p-2 text-left"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <AgentAvatar agent={ag} size={36} />
+                        <div>
+                          <div className="font-display text-xs font-bold uppercase">
+                            {ag.name}
+                          </div>
+                          <div className="font-mono text-[10px] font-bold">
+                            {ag.agentClass} • {ag.workflowState.toUpperCase()}
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={`border border-[#0A0A0A] px-1.5 py-0.5 font-mono text-[10px] font-extrabold ${
+                          ag.isQuarantined ? 'bg-[#FF77BD]' : 'bg-[#7BFFB1]'
+                        }`}
+                      >
+                        TR:{ag.reputation.toFixed(0)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
