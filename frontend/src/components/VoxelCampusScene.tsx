@@ -13,6 +13,7 @@ import type {
   TaskRecord,
 } from '../types/trustnet';
 import { AgentAvatar } from './AgentAvatar';
+import { loadCampusAssets, buildAssetCampus, buildAssetCharacter, type CampusAssets } from './voxel/AgentverseModelAssets';
 import { buildCharacterRig, type CharacterRig } from './voxel/VoxelCharacterBuilder';
 import {
   buildCampusEnvironment,
@@ -54,36 +55,55 @@ const STATIONS: StationMeta[] = [
   { id: 'security-lab', label: 'SECURITY LAB', color: '#FF77BD' },
 ];
 
-const ISO_DIRECTION = new THREE.Vector3(6.5, 19.5, 27.5).normalize();
+// More elevated, diagonal isometric view, rather than the flat frontal view.
+const ISO_DIRECTION = new THREE.Vector3(5.5, 25.0, 30.0).normalize();
 
-function fitCampus(camera: THREE.OrthographicCamera, bounds: THREE.Box3, w: number, h: number) {
-  const aspect = Math.max(.25, w / Math.max(1, h));
-  const center = bounds.getCenter(new THREE.Vector3());
-  camera.position.copy(center).addScaledVector(ISO_DIRECTION, 45);
+function collectCampusPoints(scene: THREE.Scene): THREE.Vector3[] {
+  scene.updateMatrixWorld(true);
+  const points: THREE.Vector3[] = [];
+  scene.traverse(obj => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    // Fit each actual mesh, not the enclosing AABB's many empty corners.
+    if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+    const box = obj.geometry.boundingBox;
+    if (!box || box.isEmpty()) return;
+    for (const x of [box.min.x, box.max.x])
+      for (const y of [box.min.y, box.max.y])
+        for (const z of [box.min.z, box.max.z])
+          points.push(new THREE.Vector3(x,y,z).applyMatrix4(obj.matrixWorld));
+  });
+  // Reserve room for the four standing full-body avatars, even during initial loading.
+  for (const station of Object.values(ISLAND_COORDS)) {
+    for (const dx of [-.64,.64])
+      for (const dz of [-.5,.5])
+        for (const dy of [0,2.55])
+          points.push(station.idlePos.clone().add(new THREE.Vector3(dx,dy,dz)));
+  }
+  return points;
+}
+
+function fitCampus(camera: THREE.OrthographicCamera, points: THREE.Vector3[], w: number, h: number) {
+  const aspect = Math.max(.25,w/Math.max(1,h));
+  const center = new THREE.Box3().setFromPoints(points).getCenter(new THREE.Vector3());
+  camera.position.copy(center).addScaledVector(ISO_DIRECTION,45);
   camera.lookAt(center);
   camera.updateMatrixWorld(true);
   const projected = new THREE.Box3();
-  for (const x of [bounds.min.x,bounds.max.x])
-    for (const y of [bounds.min.y,bounds.max.y])
-      for (const z of [bounds.min.z,bounds.max.z])
-        projected.expandByPoint(new THREE.Vector3(x,y,z).applyMatrix4(camera.matrixWorldInverse));
-  const pSize = projected.getSize(new THREE.Vector3());
-  const mid = projected.getCenter(new THREE.Vector3());
-  // Offset camera and controls together to center the true projected scene.
-  const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,0);
-  const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,1);
-  const offset = right.multiplyScalar(mid.x).addScaledVector(up,mid.y);
-  center.add(offset);
-  camera.position.add(offset);
-  camera.lookAt(center);
-  const halfH = Math.max(pSize.y / 2, pSize.x / (2 * aspect)) * 1.08;
-  camera.left = -halfH * aspect;
-  camera.right = halfH * aspect;
-  camera.top = halfH;
-  camera.bottom = -halfH;
-  camera.zoom = 1;
-  camera.updateProjectionMatrix();
-  camera.updateMatrixWorld(true);
+  const tmp = new THREE.Vector3();
+  for(const point of points) projected.expandByPoint(tmp.copy(point).applyMatrix4(camera.matrixWorldInverse));
+  const size=projected.getSize(new THREE.Vector3());
+  const mid=projected.getCenter(new THREE.Vector3());
+  // Reserve 7% only at the bottom for the toolbar; model itself uses nearly all remaining space.
+  const fillX=.965, fillY=.91;
+  const halfH=Math.max(size.x/(2*aspect*fillX),size.y/(2*fillY));
+  const right=new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,0);
+  const up=new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,1);
+  // Move composition slightly upward to keep its lower edges away from the pills.
+  const offset=right.multiplyScalar(mid.x).addScaledVector(up,mid.y-halfH*.035);
+  center.add(offset);camera.position.add(offset);camera.lookAt(center);
+  camera.left=-halfH*aspect;camera.right=halfH*aspect;camera.top=halfH;camera.bottom=-halfH;
+  camera.zoom=1;
+  camera.updateProjectionMatrix();camera.updateMatrixWorld(true);
   return center;
 }
 
@@ -99,6 +119,15 @@ export const VoxelCampusScene: React.FC<Props> = ({
   const hqOverlayRef = useRef<HTMLDivElement>(null);
   const portalOverlayRef = useRef<HTMLDivElement>(null);
   const [webglError, setWebglError] = useState(false);
+  const [assets, setAssets] = useState<CampusAssets | null>(null);
+  const [assetsReady, setAssetsReady] = useState(false);
+  useEffect(()=>{
+    let active=true;
+    loadCampusAssets().then(models=>{if(active)setAssets(models);})
+      .catch(err=>console.warn('GLB pack unavailable; using existing procedural world',err))
+      .finally(()=>{if(active)setAssetsReady(true);});
+    return ()=>{active=false;};
+  },[]);
   const [force2d, setForce2d] = useState(false);
   const [hoveredName, setHoveredName] = useState<string | null>(null);
 
@@ -130,7 +159,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
 
   const cameraRef = useRef<THREE.OrthographicCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
-  const boundsRef = useRef<THREE.Box3 | null>(null);
+  const pointsRef = useRef<THREE.Vector3[] | null>(null);
   // Parent callbacks are inline; using refs prevents scene recreation on every SSE update.
   const onSelectAgentRef = useRef(onSelectAgent);
   onSelectAgentRef.current = onSelectAgent;
@@ -148,13 +177,13 @@ export const VoxelCampusScene: React.FC<Props> = ({
   const use2dFallback = webglError || force2d;
 
   useEffect(() => {
-    if (use2dFallback) return;
+    if (use2dFallback || !assetsReady) return;
     const container = containerRef.current;
     if (!container) return;
 
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'default' });
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'default' });
     } catch {
       setWebglError(true);
       return;
@@ -170,9 +199,11 @@ export const VoxelCampusScene: React.FC<Props> = ({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#F9F6E4');
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.42;
+    scene.background = null;
+    renderer.setClearColor('#FAF8E6', 0);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.toneMappingExposure = 1.0;
 
     // Clean Orthographic Isometric Camera fitted automatically to all 4 floating islands
     const camera = new THREE.OrthographicCamera(-12, 12, 7, -7, 0.1, 140);
@@ -191,27 +222,26 @@ export const VoxelCampusScene: React.FC<Props> = ({
     controlsRef.current = controls;
 
     // Warm sunlit isometric illumination
-    const hemi = new THREE.HemisphereLight('#FFFDF7', '#A4ADC4', 1.45);
-    const dir = new THREE.DirectionalLight('#FFF2D4', 2.10);
+    const hemi = new THREE.HemisphereLight('#FFF8ED', '#A2B1C9', 1.18);
+    const dir = new THREE.DirectionalLight('#FFF1D7', 1.83);
     dir.position.set(-10, 22, 13);
     dir.castShadow = true;
-    dir.shadow.mapSize.set(1536, 1536);
+    dir.shadow.mapSize.set(2048, 2048);
     dir.shadow.camera.near = 2;
     dir.shadow.camera.far = 58;
     dir.shadow.camera.left = -15;
     dir.shadow.camera.right = 15;
     dir.shadow.camera.top = 15;
     dir.shadow.camera.bottom = -15;
-    dir.shadow.bias = -0.0005;
-    scene.add(hemi, dir);
+    dir.shadow.bias = -0.00012;
+    dir.shadow.normalBias = .035;
+    dir.shadow.radius = 3;
+    scene.add(hemi, dir, new THREE.AmbientLight('#FFFFFF', .24));
 
-    const env = buildCampusEnvironment(scene);
-    scene.updateMatrixWorld(true);
-    const bounds = new THREE.Box3().setFromObject(scene);
-    // Include standing avatars and portal arrivals in the vertical extent.
-    bounds.max.y = Math.max(bounds.max.y, 3.8);
-    boundsRef.current = bounds;
-    controls.target.copy(fitCampus(camera,bounds,width,height));
+    const env = assets ? buildAssetCampus(scene,assets) : buildCampusEnvironment(scene);
+    const points = collectCampusPoints(scene);
+    pointsRef.current = points;
+    controls.target.copy(fitCampus(camera,points,width,height));
     controls.update();
     const rigs = new Map<string, CharacterRig>();
     const motions = new Map<string, AgentMotionState>();
@@ -233,8 +263,8 @@ export const VoxelCampusScene: React.FC<Props> = ({
         const targetStation = ag.isQuarantined ? 'security-lab' : ag.currentStation;
 
         if (!rig) {
-          rig = buildCharacterRig(ag);
-          rig.root.scale.setScalar(ag.id === 'agent-paradox' ? 1.18 : 1.10);
+          rig = (assets && buildAssetCharacter(ag,assets)) || buildCharacterRig(ag);
+          rig.root.scale.setScalar(ag.id === 'agent-paradox' ? 1.08 : 1.0);
           const initPos =
             targetStation === 'paradox-hq' && ag.id !== 'agent-paradox'
               ? getHqCollabSlot(ag, currentList)
@@ -349,7 +379,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
       if (!container) return;
       const w = container.clientWidth || 800;
       const h = container.clientHeight || 480;
-      controls.target.copy(fitCampus(camera,bounds,w,h));
+      controls.target.copy(fitCampus(camera,points,w,h));
       controls.update();
       renderer.setSize(w, h);
     };
@@ -498,7 +528,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
             rig.rightLeg.rotation.x = -stride * 0.65;
             rig.leftArm.rotation.x = -stride * 0.52;
             rig.rightArm.rotation.x = stride * 0.52;
-            rig.head.position.y = 1.33 + Math.abs(stride) * 0.035;
+            rig.head.position.y = (rig.head.userData.restY ?? 1.33) + Math.abs(stride) * 0.035;
           } else {
             rig.leftLeg.rotation.x *= 0.8;
             rig.rightLeg.rotation.x *= 0.8;
@@ -514,13 +544,13 @@ export const VoxelCampusScene: React.FC<Props> = ({
               rig.leftArm.rotation.x = Math.sin(t * 2 + ag.name.length) * 0.06;
               rig.rightArm.rotation.x = -Math.sin(t * 2 + ag.name.length) * 0.06;
               rig.head.rotation.y = Math.sin(t * 1.1 + ag.name.length) * 0.09;
-              rig.head.position.y = 1.33 + Math.sin(t * 2.5 + ag.name.length) * 0.016;
+              rig.head.position.y = (rig.head.userData.restY ?? 1.33) + Math.sin(t * 2.5 + ag.name.length) * 0.016;
             }
           }
         } else {
           rig.leftLeg.rotation.set(0,0,0); rig.rightLeg.rotation.set(0,0,0);
           rig.leftArm.rotation.set(0,0,0); rig.rightArm.rotation.set(0,0,0);
-          rig.head.position.y=1.33; rig.head.rotation.set(0,0,0);
+          rig.head.position.y=rig.head.userData.restY ?? 1.33; rig.head.rotation.set(0,0,0);
           rig.eyeL.scale.y=1; rig.eyeR.scale.y=1;
         }
       }
@@ -532,7 +562,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
         const ring = env.portalRings.get(stId);
         const hoverRing = env.portalHoverRings.get(stId);
         if (flashEnd > nowMs) {
-          mat.opacity = 0.72;
+          mat.opacity = 0.52;
           beam.scale.set(1.26, 1.22, 1.26);
           if (ring) ring.scale.setScalar(1.16);
           if (hoverRing && !rm) {
@@ -540,7 +570,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
             hoverRing.scale.setScalar(1.15);
           }
         } else {
-          mat.opacity = 0.12;
+          mat.opacity = 0.16;
           beam.scale.set(1, 1, 1);
           if (ring && !rm) ring.scale.setScalar(1 + Math.sin(t * 3) * 0.04);
           if (hoverRing && !rm) {
@@ -598,16 +628,16 @@ export const VoxelCampusScene: React.FC<Props> = ({
       renderer.domElement.remove();
       cameraRef.current = null;
       controlsRef.current = null;
-      boundsRef.current = null;
+      pointsRef.current = null;
     };
-  }, [use2dFallback]);
+  }, [use2dFallback, assetsReady, assets]);
 
   const handleResetCamera = () => {
     if (cameraRef.current && controlsRef.current) {
       const cw = containerRef.current?.clientWidth || 800;
       const ch = containerRef.current?.clientHeight || 480;
-      if (!boundsRef.current) return;
-      controlsRef.current.target.copy(fitCampus(cameraRef.current,boundsRef.current,cw,ch));
+      if (!pointsRef.current) return;
+      controlsRef.current.target.copy(fitCampus(cameraRef.current,pointsRef.current,cw,ch));
       controlsRef.current.update();
     }
   };
@@ -665,6 +695,8 @@ export const VoxelCampusScene: React.FC<Props> = ({
       {!use2dFallback ? (
         <div className="agentverse-viewport relative w-full">
           <div ref={containerRef} className="h-full w-full touch-none" />
+          {!assetsReady && <div className="absolute inset-0 flex items-center justify-center bg-[#FAF8E6] font-mono text-sm font-bold">LOADING 3D ASSETS…</div>}
+
 
           {/* Screen-space projected tour anchor boxes */}
           <div
@@ -682,7 +714,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
 
           {/* Compact Station Quick Pills Overlay sitting cleanly inside bottom margin */}
           <div className="pointer-events-none absolute bottom-2 left-2.5 right-2.5 flex items-center justify-center gap-1.5">
-            <div className="pointer-events-auto flex max-w-full gap-1 overflow-x-auto sm:gap-1.5">
+            <div className="pointer-events-auto grid max-w-full grid-cols-2 gap-1 sm:flex sm:gap-1.5">
               {STATIONS.map((st) => (
                 <button
                   key={st.id}

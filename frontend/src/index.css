@@ -199,5 +199,32 @@
     height: clamp(330px, calc(100dvh - 258px), 800px);
   }
 }
+/* Restore the reference's graph-paper world backdrop. The WebGL canvas is transparent. */
+.agentverse-viewport {
+  background-color:#FAF8E6;
+  background-image:
+    linear-gradient(to right, rgba(80,82,47,.09) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(80,82,47,.09) 1px, transparent 1px);
+  background-size: 22px 22px;
+  overflow:hidden;
+}
 .agentverse-viewport canvas { display:block; }
+
+/* Higher contrast, prominent reference-style typography and roomy squad cards. */
+@media (min-width:1200px) {
+  .agentverse-wordmark {
+    font-size:clamp(1.65rem,2.25vw,2.25rem);
+    line-height:1;
+    font-weight:900;
+    letter-spacing:-.045em;
+  }
+  .agentverse-brand-label {
+    font-size:clamp(1rem,1.7vw,1.65rem);
+    font-weight:900;
+    line-height:1.06;
+    padding:.22rem .6rem;
+    transform:rotate(-1.4deg);
+  }
+  .agentverse-squad-card { min-height: 75px; padding:.55rem .6rem; }
+}
 

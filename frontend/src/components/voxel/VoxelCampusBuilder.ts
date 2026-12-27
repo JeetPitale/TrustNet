@@ -247,7 +247,7 @@ export function buildCampusEnvironment(scene: THREE.Scene): CampusEnvironment {
   const b = (g:THREE.Object3D,w:number,h:number,d:number,x:number,y:number,z:number,c:string,shadow=true) =>
     addBlock(g,w,h,d,x,y,z,mat(c),shadow,true);
   const light = (c:string) => new THREE.MeshBasicMaterial({color:c});
-  const turf = '#68BE53', stone = '#8E98AA', dark = '#525D73', cream = '#DDE2E8', wood = '#956943';
+  const turf = '#43AE45', stone = '#8797AE', dark = '#4E5C76', cream = '#D6DEE7', wood = '#956943';
 
   // Irregular silhouette formed by a large core and stepped rock/grass edges.
   function island(id:StationId, x:number,z:number,w:number,d:number) {
@@ -255,16 +255,17 @@ export function buildCampusEnvironment(scene: THREE.Scene): CampusEnvironment {
     const bevel=.48;
     b(g,w-bevel,.24,d,0,-.12,0,turf,false);
     b(g,w,.24,d-bevel,0,-.12,0,turf,false);
-    b(g,w-.18,.24,d-.18,0,-.35,0,'#8B6543');
+    b(g,w-.18,.28,d-.18,0,-.36,0,'#7C5737');
     b(g,w-.55,.70,d-.55,0,-.82,0,stone);
-    b(g,w-1.3,.57,d-1.3,0,-1.45,0,dark);
+    b(g,w-1.3,.68,d-1.3,0,-1.43,0,dark);
     // Edge detailing: staggered individual voxel strata instead of a single smooth cliff.
     const n=Math.floor((w-.8)/.64);
     for(let i=0;i<n;i++){
       const vx=(i-(n-1)/2)*.64;
-      const h=.55+((i*5)%3)*.19;
+      const h=.48+((i*5)%4)*.20;
       b(g,.61,h,.52,vx,-.47-h/2,d/2-.28,i%3===0?'#B0B9C8':'#77849A');
-      if(i%3===1)b(g,.59,.15,.52,vx,-.13,d/2-.25,'#83CE60',false);
+      if(i%3===1)b(g,.59,.17,.52,vx,-.125,d/2-.25,'#7AC752',false);
+      if(i%4===0)b(g,.60,.20,.43,vx,.07,d/2-.20,'#65C54C',false);
       if(i>0&&i<n-1)b(g,.61,.52,.36,vx,-.83,-d/2+.16,'#68758D');
     }
     for(const side of [-1,1]){
@@ -280,10 +281,12 @@ export function buildCampusEnvironment(scene: THREE.Scene): CampusEnvironment {
   function tree(g:THREE.Object3D,x:number,z:number,pink=false,scale=.76) {
     const t=new THREE.Group(); t.position.set(x,0,z); t.scale.setScalar(scale);
     b(t,.29,1.1,.29,0,.55,0,'#815A36');
-    const colors=pink?['#E77BB0','#F4A1C6','#FFC7DC']:['#318849','#55AE5A','#89CE61'];
+    const colors=pink?['#DC579B','#F480B4','#FFADD1']:['#27783C','#45A34D','#77CF59'];
     // A few individual leaf clusters, not a stacked pyramid.
     for(const [i,dx,dy,dz] of [[0,-.36,1.34,0],[1,.34,1.38,.05],[1,0,1.34,-.37],[2,-.08,1.82,-.02],[0,0,1.14,.29]])
       b(t,.84,.59,.80,dx,dy,dz,colors[i]);
+    for(const [i,dx,dy,dz] of [[0,-.48,1.10,.22],[1,.42,1.13,-.15],[2,.14,2.03,.04],[2,-.36,1.63,.40],[1,.40,1.56,.32]])
+      b(t,.44,.40,.43,dx,dy,dz,colors[i]);
     g.add(t);
   }
   function path(g:THREE.Object3D,x:number,z:number,w:number,d:number) {
@@ -351,6 +354,17 @@ export function buildCampusEnvironment(scene: THREE.Scene): CampusEnvironment {
     b(g,.24,1.78,.22,-1.25,.89,.61,darker);
     b(g,.24,1.78,.22,1.25,.89,.61,darker);
     b(g,2.99,.17,1.52,0,1.87,-.04,c);
+    // Layered ridge, window mullions, lintels and roof trim.
+    for(const a of [-1,1]){
+      b(g,.35,.15,.32,a*1.25,.20,.58,'#748398');
+      b(g,.34,.12,.32,a*1.25,1.66,.58,'#E3ECF0');
+      b(g,.12,1.42,.10,a*1.02,.87,-.48,'#44566E');
+      b(g,.18,.12,1.47,a*1.38,1.90,-.04,'#DCE6ED');
+    }
+    b(g,2.86,.07,.09,0,1.97,.70,'#FBFBEB');
+    b(g,2.54,.09,.63,0,2.14,-.28,darker);
+    b(g,.12,.42,.12,-.84,2.22,-.42,'#35465C');
+    b(g,.22,.10,.22,-.84,2.46,-.42,c);
     b(g,2.72,.10,1.25,0,2.0,-.08,darker);
     b(g,1.60,.13,.75,.22,2.12,-.23,c);
     for(const a of [-1,1])b(g,.11,.10,1.25,a*1.36,1.99,-.05,'#E7EDF0');
@@ -374,21 +388,31 @@ export function buildCampusEnvironment(scene: THREE.Scene): CampusEnvironment {
   const water=new THREE.MeshStandardMaterial({color:'#2DC6E6',roughness:.28,emissive:'#1084C7',emissiveIntensity:.12});
   addBlock(hq,.78,.045,.65,-2.65,.028,1.98,water,false,true);
   addBlock(hq,.76,1.22,.13,-2.65,-.62,2.85,water,false,false);
+  for(let i=0;i<3;i++)addBlock(hq,.16,1.18-i*.12,.14,-2.9+i*.23,-.61,2.92,mat(i%2?'#30B8DF':'#6BD8EA'),false,false);
+  addBlock(hq,.87,.10,.28,-2.65,-1.20,2.95,mat('#A9F3F4'),false,false);
   const HQ=new THREE.Group();HQ.userData.stationId='paradox-hq';
   const gray='#6C788D', hdark='#404E65', yellow='#F5DE27';
   // Command centre is open front: tall stepped tower behind the characters.
   b(HQ,4.4,.15,1.4,0,.075,-3.0,'#A8B4C4');
   b(HQ,4.3,1.62,.25,0,.81,-3.60,gray);
+  for(let i=0;i<5;i++)b(HQ,.12,1.48,.12,-1.72+i*.86,.76,-3.44,'#8696AA');
   b(HQ,.42,1.86,.34,-2.02,.93,-3.2,hdark);
   b(HQ,.42,1.86,.34,2.02,.93,-3.2,hdark);
+  for(const a of [-1,1]){
+    b(HQ,.58,.16,.48,a*2.02,.19,-3.15,'#A1AEC4');
+    b(HQ,.58,.14,.48,a*2.02,1.87,-3.15,'#A1AEC4');
+    b(HQ,.52,.44,.48,a*1.78,2.02,-3.50,'#536780');
+    b(HQ,.64,.13,.62,a*1.78,2.30,-3.50,yellow);
+    b(HQ,.22,.54,.11,a*2.02,1.14,-2.99,'#19BFCE');
+  }
   b(HQ,2.55,1.15,.72,0,2.16,-3.55,gray);
   b(HQ,2.78,.15,.85,0,2.78,-3.55,yellow);
   b(HQ,2.36,.11,.70,0,2.91,-3.55,'#BFC8D5');
   b(HQ,.11,.51,.11,-.9,3.21,-3.55,hdark);
   b(HQ,.20,.12,.20,-.9,3.51,-3.55,yellow);
   const logo=new THREE.Mesh(new THREE.BoxGeometry(.64,.64,.10),new THREE.MeshBasicMaterial({map:createLogoPlaqueTexture()}));
-  logo.position.set(0,2.25,-3.1);HQ.add(logo);
-  sign(HQ,'PARADOX HQ','#F5FF00','cube',0,1.61,-3.42,2.78);
+  logo.scale.setScalar(.82);logo.position.set(0,2.44,-3.10);HQ.add(logo);
+  sign(HQ,'PARADOX HQ','#F5FF00','cube',0,1.90,-3.05,2.78);
   screen(HQ,'hq',-1.31,.97,-3.38,1.06,.16);
   screen(HQ,'hq',0,.97,-3.37,1.06);
   screen(HQ,'analytics',1.31,.97,-3.38,1.06,-.16);
@@ -402,7 +426,7 @@ export function buildCampusEnvironment(scene: THREE.Scene): CampusEnvironment {
   const hqCollabRing=new THREE.Mesh(new THREE.TorusGeometry(.81,.033,8,32),new THREE.MeshStandardMaterial({color:'#00E5F0',emissive:'#00E5F0',emissiveIntensity:.55}));
   hqCollabRing.rotation.x=-Math.PI/2;hqCollabRing.position.set(0,.55,-1.55);HQ.add(hqCollabRing);
   b(HQ,.34,.03,.24,0,.58,-1.55,'#1D2939');
-  b(HQ,.34,.23,.035,0,.70,-1.67,'#76BCCC');
+  b(HQ,.34,.23,.035,0,.70,-1.67,'#33AACE');
   scene.add(HQ);stationGroups.set('paradox-hq',HQ);
 
   const research=island('research-lab',-7.40,-2.25,4.8,4.4);

@@ -427,14 +427,14 @@ export function App() {
           {/* Official TrustNet Logo + Reference Wordmark */}
           <button
             onClick={() => setActiveTab('world')}
-            className="flex items-center gap-2 text-left"
+            className="agentverse-brand flex items-center gap-2 text-left"
           >
             <TrustNetLogo framed size={38} />
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-display text-xl font-bold tracking-tight text-[#0A0A0A] sm:text-2xl">
+              <span className="agentverse-wordmark font-display text-xl font-bold tracking-tight text-[#0A0A0A] sm:text-2xl">
                 TRUSTNET:
               </span>
-              <span className="border-[3px] border-[#0A0A0A] bg-[#7BFFB1] px-2.5 py-0.5 font-display text-base font-bold uppercase shadow-[3px_3px_0px_#0A0A0A] -rotate-1 sm:text-lg">
+              <span className="agentverse-brand-label border-[3px] border-[#0A0A0A] bg-[#7BFFB1] px-2.5 py-0.5 font-display text-base font-bold uppercase shadow-[3px_3px_0px_#0A0A0A] -rotate-1 sm:text-lg">
                 AGENTVERSE
               </span>
               <svg
@@ -748,7 +748,7 @@ export function App() {
                               <button
                                 key={agent.id}
                                 onClick={() => setPassportAgentId(agent.id)}
-                                className="nb-btn-sm flex w-full items-center justify-between gap-2 bg-[#FAF8E6] px-2 py-1.5 text-left"
+                                className="agentverse-squad-card nb-btn-sm flex w-full items-center justify-between gap-2 bg-[#FAF8E6] px-2 py-1.5 text-left"
                               >
                                 <div className="flex min-w-0 items-center gap-2">
                                   <AgentAvatar agent={agent} size={36} />
