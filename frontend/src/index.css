@@ -188,3 +188,16 @@
 .reduced-motion .animate-spin {
   animation: none !important;
 }
+
+
+/* World viewport: maintain readable composition without a large empty top/bottom. */
+.agentverse-viewport {
+  height: clamp(300px, 74vw, 430px);
+}
+@media (min-width: 1024px) {
+  .agentverse-viewport {
+    height: clamp(330px, calc(100dvh - 258px), 800px);
+  }
+}
+.agentverse-viewport canvas { display:block; }
+

@@ -54,18 +54,37 @@ const STATIONS: StationMeta[] = [
   { id: 'security-lab', label: 'SECURITY LAB', color: '#FF77BD' },
 ];
 
-const ISO_CAM_POS = new THREE.Vector3(14.5, 11.8, 16.5);
-const ISO_CAM_TARGET = new THREE.Vector3(0.0, 0.25, -0.85);
+const ISO_DIRECTION = new THREE.Vector3(6.5, 19.5, 27.5).normalize();
 
-function updateOrthoFrustum(camera: THREE.OrthographicCamera, w: number, h: number) {
-  const aspect = Math.max(0.5, w / Math.max(1, h));
-  // Guarantee complete 4-island archipelago width & vertical clearance inside viewport
-  const halfH = Math.max(6.8, 13.4 / aspect);
+function fitCampus(camera: THREE.OrthographicCamera, bounds: THREE.Box3, w: number, h: number) {
+  const aspect = Math.max(.25, w / Math.max(1, h));
+  const center = bounds.getCenter(new THREE.Vector3());
+  camera.position.copy(center).addScaledVector(ISO_DIRECTION, 45);
+  camera.lookAt(center);
+  camera.updateMatrixWorld(true);
+  const projected = new THREE.Box3();
+  for (const x of [bounds.min.x,bounds.max.x])
+    for (const y of [bounds.min.y,bounds.max.y])
+      for (const z of [bounds.min.z,bounds.max.z])
+        projected.expandByPoint(new THREE.Vector3(x,y,z).applyMatrix4(camera.matrixWorldInverse));
+  const pSize = projected.getSize(new THREE.Vector3());
+  const mid = projected.getCenter(new THREE.Vector3());
+  // Offset camera and controls together to center the true projected scene.
+  const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,0);
+  const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,1);
+  const offset = right.multiplyScalar(mid.x).addScaledVector(up,mid.y);
+  center.add(offset);
+  camera.position.add(offset);
+  camera.lookAt(center);
+  const halfH = Math.max(pSize.y / 2, pSize.x / (2 * aspect)) * 1.08;
   camera.left = -halfH * aspect;
   camera.right = halfH * aspect;
   camera.top = halfH;
   camera.bottom = -halfH;
+  camera.zoom = 1;
   camera.updateProjectionMatrix();
+  camera.updateMatrixWorld(true);
+  return center;
 }
 
 export const VoxelCampusScene: React.FC<Props> = ({
@@ -111,6 +130,12 @@ export const VoxelCampusScene: React.FC<Props> = ({
 
   const cameraRef = useRef<THREE.OrthographicCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const boundsRef = useRef<THREE.Box3 | null>(null);
+  // Parent callbacks are inline; using refs prevents scene recreation on every SSE update.
+  const onSelectAgentRef = useRef(onSelectAgent);
+  onSelectAgentRef.current = onSelectAgent;
+  const onSelectStationRef = useRef(onSelectStation);
+  onSelectStationRef.current = onSelectStation;
   const portalFlashUntilRef = useRef<Map<StationId, number>>(new Map());
 
   useEffect(() => {
@@ -145,18 +170,19 @@ export const VoxelCampusScene: React.FC<Props> = ({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#EDF4F0');
+    scene.background = new THREE.Color('#F9F6E4');
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.42;
 
     // Clean Orthographic Isometric Camera fitted automatically to all 4 floating islands
     const camera = new THREE.OrthographicCamera(-12, 12, 7, -7, 0.1, 140);
-    camera.position.copy(ISO_CAM_POS);
-    updateOrthoFrustum(camera, width, height);
+    camera.position.copy(ISO_DIRECTION.clone().multiplyScalar(45));
     cameraRef.current = camera;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.target.copy(ISO_CAM_TARGET);
+    controls.target.set(0,0,0);
     controls.minPolarAngle = 0.36;
     controls.maxPolarAngle = Math.PI / 2.28;
     controls.minZoom = 0.65;
@@ -165,11 +191,11 @@ export const VoxelCampusScene: React.FC<Props> = ({
     controlsRef.current = controls;
 
     // Warm sunlit isometric illumination
-    const hemi = new THREE.HemisphereLight('#FFFDF7', '#94A3B8', 1.38);
-    const dir = new THREE.DirectionalLight('#FFF6DD', 1.35);
-    dir.position.set(14, 24, 15);
+    const hemi = new THREE.HemisphereLight('#FFFDF7', '#A4ADC4', 1.45);
+    const dir = new THREE.DirectionalLight('#FFF2D4', 2.10);
+    dir.position.set(-10, 22, 13);
     dir.castShadow = true;
-    dir.shadow.mapSize.set(1024, 1024);
+    dir.shadow.mapSize.set(1536, 1536);
     dir.shadow.camera.near = 2;
     dir.shadow.camera.far = 58;
     dir.shadow.camera.left = -15;
@@ -180,6 +206,13 @@ export const VoxelCampusScene: React.FC<Props> = ({
     scene.add(hemi, dir);
 
     const env = buildCampusEnvironment(scene);
+    scene.updateMatrixWorld(true);
+    const bounds = new THREE.Box3().setFromObject(scene);
+    // Include standing avatars and portal arrivals in the vertical extent.
+    bounds.max.y = Math.max(bounds.max.y, 3.8);
+    boundsRef.current = bounds;
+    controls.target.copy(fitCampus(camera,bounds,width,height));
+    controls.update();
     const rigs = new Map<string, CharacterRig>();
     const motions = new Map<string, AgentMotionState>();
 
@@ -201,11 +234,13 @@ export const VoxelCampusScene: React.FC<Props> = ({
 
         if (!rig) {
           rig = buildCharacterRig(ag);
+          rig.root.scale.setScalar(ag.id === 'agent-paradox' ? 1.18 : 1.10);
           const initPos =
             targetStation === 'paradox-hq' && ag.id !== 'agent-paradox'
               ? getHqCollabSlot(ag, currentList)
               : getIdleOrQuarantinePosition(ag, currentList);
           rig.root.position.copy(initPos);
+          rig.root.position.y += .055;
           rig.root.rotation.y = ISLAND_COORDS[targetStation].facingAngle;
           rigs.set(ag.id, rig);
           scene.add(rig.root);
@@ -227,8 +262,8 @@ export const VoxelCampusScene: React.FC<Props> = ({
           motion.fromStation = fromSt;
           motion.toStation = targetStation;
           motion.lastStation = targetStation;
-          motion.originPortal = ISLAND_COORDS[fromSt].portalPos.clone();
-          motion.destPortal = ISLAND_COORDS[targetStation].portalPos.clone();
+          motion.originPortal = ISLAND_COORDS[fromSt].portalPos.clone().add(new THREE.Vector3(0,.12,0));
+          motion.destPortal = ISLAND_COORDS[targetStation].portalPos.clone().add(new THREE.Vector3(0,.12,0));
           motion.phase = reducedMotionRef.current ? 'walk-to-target' : 'walk-to-portal';
           portalFlashUntilRef.current.set(fromSt, Date.now() + 1400);
         } else if (motion.lastStation !== targetStation) {
@@ -278,12 +313,12 @@ export const VoxelCampusScene: React.FC<Props> = ({
       for (const hit of hits) {
         const agentId = findUserData(hit.object, 'agentId');
         if (agentId) {
-          onSelectAgent(agentId);
+          onSelectAgentRef.current(agentId);
           return;
         }
         const stationId = findUserData(hit.object, 'stationId') as StationId | null;
-        if (stationId && onSelectStation) {
-          onSelectStation(stationId);
+        if (stationId && onSelectStationRef.current) {
+          onSelectStationRef.current(stationId);
           return;
         }
       }
@@ -314,11 +349,12 @@ export const VoxelCampusScene: React.FC<Props> = ({
       if (!container) return;
       const w = container.clientWidth || 800;
       const h = container.clientHeight || 480;
-      updateOrthoFrustum(camera, w, h);
+      controls.target.copy(fitCampus(camera,bounds,w,h));
       controls.update();
       renderer.setSize(w, h);
     };
-    window.addEventListener('resize', onResize);
+    const resizeObserver = new ResizeObserver(onResize);
+    resizeObserver.observe(container);
 
     let rafId = 0;
     const clock = new THREE.Clock();
@@ -368,8 +404,9 @@ export const VoxelCampusScene: React.FC<Props> = ({
             ? getHqCollabSlot(ag, currentList)
             : getIdleOrQuarantinePosition(ag, currentList);
 
+        destTarget.y += .055;
         if (rm || ag.isQuarantined) {
-          rig.root.position.lerp(destTarget, rm ? 1 : 0.16);
+          rig.root.position.copy(destTarget);
           motion.phase = 'idle';
         } else if (motion.phase === 'walk-to-portal') {
           rig.root.position.lerp(motion.originPortal, 0.16);
@@ -397,7 +434,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
         }
 
         const stepDist = tmpPrevPos.distanceTo(rig.root.position);
-        const isWalking = !rm && stepDist > 0.014;
+        const isWalking = !rm && stepDist > 0.014 && !ag.isQuarantined;
 
         // Character rotation (faces walk path while moving; faces desk/table/camera when stationed)
         if (isWalking) {
@@ -405,7 +442,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
           const dz = rig.root.position.z - tmpPrevPos.z;
           rig.root.rotation.y = Math.atan2(dx, dz);
         } else if (ag.id === 'agent-paradox' && ag.workflowState === 'analyzing') {
-          rig.root.rotation.y = Math.PI;
+          rig.root.rotation.y = Math.PI * 0.85;
         } else if (!ag.isQuarantined && ag.currentStation === 'paradox-hq') {
           if (ag.id === 'agent-paradox') {
             const anySummoned = currentList.some(
@@ -417,7 +454,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
               HQ_COLLAB_CENTER.x - rig.root.position.x,
               HQ_COLLAB_CENTER.z - rig.root.position.z,
             );
-            rig.root.rotation.y = angle;
+            rig.root.rotation.y = Math.max(-0.7, Math.min(0.9, angle));
           }
         } else {
           rig.root.rotation.y = ISLAND_COORDS[ag.homeStation].facingAngle;
@@ -480,6 +517,11 @@ export const VoxelCampusScene: React.FC<Props> = ({
               rig.head.position.y = 1.33 + Math.sin(t * 2.5 + ag.name.length) * 0.016;
             }
           }
+        } else {
+          rig.leftLeg.rotation.set(0,0,0); rig.rightLeg.rotation.set(0,0,0);
+          rig.leftArm.rotation.set(0,0,0); rig.rightArm.rotation.set(0,0,0);
+          rig.head.position.y=1.33; rig.head.rotation.set(0,0,0);
+          rig.eyeL.scale.y=1; rig.eyeR.scale.y=1;
         }
       }
 
@@ -498,7 +540,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
             hoverRing.scale.setScalar(1.15);
           }
         } else {
-          mat.opacity = 0.22;
+          mat.opacity = 0.12;
           beam.scale.set(1, 1, 1);
           if (ring && !rm) ring.scale.setScalar(1 + Math.sin(t * 3) * 0.04);
           if (hoverRing && !rm) {
@@ -526,7 +568,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
       renderer.render(scene, camera);
 
       // Projected guided-tour anchors
-      projectAnchor(hqOverlayRef.current, [0, 1.35, -2.55], 210, 145);
+      projectAnchor(hqOverlayRef.current, [0, 1.35, -2.15], 210, 145);
       const hp = ISLAND_COORDS['paradox-hq'].portalPos;
       projectAnchor(portalOverlayRef.current, [hp.x, hp.y + 0.8, hp.z], 105, 105);
     };
@@ -535,23 +577,37 @@ export const VoxelCampusScene: React.FC<Props> = ({
 
     return () => {
       cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', onResize);
+      resizeObserver.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       controls.dispose();
+      const disposed = new Set<THREE.Material>();
+      scene.traverse(obj => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        obj.geometry.dispose();
+        for (const m of Array.isArray(obj.material) ? obj.material : [obj.material]) {
+          if (disposed.has(m)) continue;
+          disposed.add(m);
+          const textured = m as THREE.MeshBasicMaterial;
+          textured.map?.dispose();
+          m.dispose();
+        }
+      });
       renderer.dispose();
+      renderer.domElement.remove();
+      cameraRef.current = null;
+      controlsRef.current = null;
+      boundsRef.current = null;
     };
-  }, [use2dFallback, onSelectAgent, onSelectStation]);
+  }, [use2dFallback]);
 
   const handleResetCamera = () => {
     if (cameraRef.current && controlsRef.current) {
       const cw = containerRef.current?.clientWidth || 800;
       const ch = containerRef.current?.clientHeight || 480;
-      cameraRef.current.position.copy(ISO_CAM_POS);
-      cameraRef.current.zoom = 1;
-      updateOrthoFrustum(cameraRef.current, cw, ch);
-      controlsRef.current.target.copy(ISO_CAM_TARGET);
+      if (!boundsRef.current) return;
+      controlsRef.current.target.copy(fitCampus(cameraRef.current,boundsRef.current,cw,ch));
       controlsRef.current.update();
     }
   };
@@ -607,7 +663,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
 
       {/* 3D Orthographic Voxel Canvas OR Accessible 2D Blueprint Map */}
       {!use2dFallback ? (
-        <div className="relative h-[300px] w-full sm:h-[385px] lg:h-[calc(100vh-272px)] lg:min-h-[350px] lg:max-h-[540px]">
+        <div className="agentverse-viewport relative w-full">
           <div ref={containerRef} className="h-full w-full touch-none" />
 
           {/* Screen-space projected tour anchor boxes */}
@@ -625,20 +681,20 @@ export const VoxelCampusScene: React.FC<Props> = ({
           />
 
           {/* Compact Station Quick Pills Overlay sitting cleanly inside bottom margin */}
-          <div className="pointer-events-none absolute bottom-2 left-2.5 right-2.5 flex flex-wrap items-center justify-between gap-1.5 sm:bottom-2.5 sm:left-3 sm:right-3">
-            <div className="pointer-events-auto flex flex-wrap gap-1 sm:gap-1.5">
+          <div className="pointer-events-none absolute bottom-2 left-2.5 right-2.5 flex items-center justify-center gap-1.5">
+            <div className="pointer-events-auto flex max-w-full gap-1 overflow-x-auto sm:gap-1.5">
               {STATIONS.map((st) => (
                 <button
                   key={st.id}
                   onClick={() => onSelectStation && onSelectStation(st.id)}
                   style={{ backgroundColor: st.color }}
-                  className="nb-btn-sm px-2 py-0.5 font-mono text-[9px] font-extrabold uppercase text-[#0A0A0A] sm:px-2.5 sm:py-0.5 sm:text-[10px]"
+                  className="nb-btn-sm shrink-0 px-2 py-0.5 font-mono text-[9px] font-extrabold uppercase text-[#0A0A0A] sm:px-2.5 sm:py-0.5 sm:text-[10px]"
                 >
                   {st.label}
                 </button>
               ))}
             </div>
-            <span className="hidden border-2 border-[#0A0A0A] bg-[#FFFDF4]/95 px-2 py-0.5 font-mono text-[10px] font-bold sm:inline-block">
+            <span className="sr-only">
               DRAG TO ORBIT • PINCH/SCROLL TO ZOOM • CLICK AGENT FOR PASSPORT
             </span>
           </div>
@@ -704,3 +760,4 @@ export const VoxelCampusScene: React.FC<Props> = ({
     </div>
   );
 };
+

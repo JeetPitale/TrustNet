@@ -21,78 +21,62 @@ export interface CampusEnvironment {
  * Exact platform surface Y height per island and uncluttered world waypoints
  * so characters always stand visibly on solid ground outside signs and walls.
  */
-export const ISLAND_COORDS: Record<
-  StationId,
-  {
-    surfaceY: number;
-    portalPos: THREE.Vector3;
-    idlePos: THREE.Vector3;
-    facingAngle: number;
-  }
-> = {
+export const ISLAND_COORDS: Record<StationId, {
+  surfaceY: number;
+  portalPos: THREE.Vector3;
+  idlePos: THREE.Vector3;
+  facingAngle: number;
+}> = {
   'paradox-hq': {
-    surfaceY: 0.0,
-    portalPos: new THREE.Vector3(-2.35, 0.0, 0.25),
-    idlePos: new THREE.Vector3(0.45, 0.0, -0.55),
-    facingAngle: 0.2,
+    surfaceY: 0,
+    portalPos: new THREE.Vector3(-2.55, 0, 0.95),
+    idlePos: new THREE.Vector3(-0.3, 0, 0.45),
+    facingAngle: 0.22,
   },
   'research-lab': {
-    surfaceY: 0.35,
-    portalPos: new THREE.Vector3(-8.45, 0.35, -2.55),
-    idlePos: new THREE.Vector3(-6.45, 0.35, -2.75),
-    facingAngle: 0.42,
+    surfaceY: 0,
+    portalPos: new THREE.Vector3(-5.82, 0, -2.52),
+    idlePos: new THREE.Vector3(-7.38, 0, -0.8),
+    facingAngle: 0.22,
   },
   'analytics-center': {
-    surfaceY: 0.35,
-    portalPos: new THREE.Vector3(8.45, 0.35, -2.55),
-    idlePos: new THREE.Vector3(6.45, 0.35, -2.75),
-    facingAngle: -0.42,
+    surfaceY: 0,
+    portalPos: new THREE.Vector3(5.75, 0, -2.52),
+    idlePos: new THREE.Vector3(7.37, 0, -0.75),
+    facingAngle: 0.22,
   },
   'security-lab': {
-    surfaceY: -0.15,
-    portalPos: new THREE.Vector3(4.35, -0.15, 3.95),
-    idlePos: new THREE.Vector3(5.65, -0.15, 4.05),
-    facingAngle: 0.38,
+    surfaceY: 0,
+    portalPos: new THREE.Vector3(3.45, 0, 5.10),
+    idlePos: new THREE.Vector3(5.20, 0, 5.70),
+    facingAngle: 0.22,
   },
 };
 
-export const HQ_COLLAB_CENTER = new THREE.Vector3(0.0, 0.0, -1.55);
-export const PARADOX_ANALYZING_POS = new THREE.Vector3(0.0, 0.0, -2.65);
+export const HQ_COLLAB_CENTER = new THREE.Vector3(0, 0, -1.55);
+export const PARADOX_ANALYZING_POS = new THREE.Vector3(0.3, 0, -2.55);
 
 export function getHqCollabSlot(agent: AgentDNA, allAgents: AgentDNA[]): THREE.Vector3 {
-  const collaborators = allAgents
-    .filter((a) => a.id !== 'agent-paradox' && !a.isQuarantined && a.currentStation === 'paradox-hq')
-    .map((a) => a.id)
-    .sort();
+  const collaborators = allAgents.filter(a => a.id !== 'agent-paradox' &&
+    !a.isQuarantined && a.currentStation === 'paradox-hq').map(a => a.id).sort();
   const idx = Math.max(0, collaborators.indexOf(agent.id));
   const slots = [
-    new THREE.Vector3(-1.48, 0.0, -1.25),
-    new THREE.Vector3(1.48, 0.0, -1.25),
-    new THREE.Vector3(0.0, 0.0, -0.15),
+    new THREE.Vector3(-1.45, 0, -0.60),
+    new THREE.Vector3(1.55, 0, -0.60),
+    new THREE.Vector3(1.0, 0, 0.65),
   ];
   return slots[idx % slots.length].clone();
 }
 
 export function getIdleOrQuarantinePosition(agent: AgentDNA, allAgents: AgentDNA[]): THREE.Vector3 {
   if (agent.isQuarantined) {
-    const quarantined = allAgents.filter((a) => a.isQuarantined);
-    const qIdx = Math.max(
-      0,
-      quarantined.findIndex((a) => a.id === agent.id),
-    );
-    return new THREE.Vector3(7.35 + qIdx * 0.9, -0.15, 4.15);
+    const quarantined = allAgents.filter(a => a.isQuarantined);
+    const idx = Math.max(0, quarantined.findIndex(a => a.id === agent.id));
+    // Dedicated containment pad near the right edge of Security Island.
+    return new THREE.Vector3(6.75 + (idx % 2) * 0.75, 0, 5.6 - Math.floor(idx / 2) * 0.75);
   }
-  if (agent.id === 'agent-paradox') {
-    if (agent.workflowState === 'analyzing') {
-      return PARADOX_ANALYZING_POS.clone();
-    }
-    const anySummoned = allAgents.some(
-      (a) => a.id !== 'agent-paradox' && !a.isQuarantined && a.currentStation === 'paradox-hq',
-    );
-    return anySummoned
-      ? new THREE.Vector3(0.0, 0.0, -2.42)
-      : ISLAND_COORDS['paradox-hq'].idlePos.clone();
-  }
+  if (agent.id === 'agent-paradox' && agent.workflowState === 'analyzing')
+    return PARADOX_ANALYZING_POS.clone();
   return ISLAND_COORDS[agent.homeStation].idlePos.clone();
 }
 
@@ -247,409 +231,201 @@ function addBlock(
   return mesh;
 }
 
+/** Four truly separate terrain meshes, with visible gaps and individual stations. */
 export function buildCampusEnvironment(scene: THREE.Scene): CampusEnvironment {
   const stationGroups = new Map<StationId, THREE.Group>();
   const portalBeams = new Map<StationId, THREE.Mesh>();
   const portalRings = new Map<StationId, THREE.Mesh>();
   const portalHoverRings = new Map<StationId, THREE.Mesh>();
   const portalSparkles: PortalSparkle[] = [];
-
-  // Harmonious pastel-crisp materials matching benchmark archipelago
-  const grassBright = new THREE.MeshStandardMaterial({ color: '#61D468', roughness: 0.85 });
-  const grassTrim = new THREE.MeshStandardMaterial({ color: '#4CBF55', roughness: 0.86 });
-  const dirtMat = new THREE.MeshStandardMaterial({ color: '#946B45', roughness: 0.9 });
-  const cliffLight = new THREE.MeshStandardMaterial({ color: '#8893A6', roughness: 0.92 });
-  const cliffDark = new THREE.MeshStandardMaterial({ color: '#586276', roughness: 0.94 });
-  const pathStone = new THREE.MeshStandardMaterial({ color: '#DCE1EA', roughness: 0.78 });
-  const woodDeck = new THREE.MeshStandardMaterial({ color: '#A47148', roughness: 0.82 });
-  const woodRail = new THREE.MeshStandardMaterial({ color: '#784E2D', roughness: 0.84 });
-  const slateMat = new THREE.MeshStandardMaterial({ color: '#394050', roughness: 0.62 });
-  const darkSlateMat = new THREE.MeshStandardMaterial({ color: '#1F242E', roughness: 0.54 });
-  const goldMat = new THREE.MeshStandardMaterial({ color: '#F5FF00', roughness: 0.35 });
-  const inkMat = new THREE.MeshBasicMaterial({ color: '#0A0A0A' });
-  const waterMat = new THREE.MeshStandardMaterial({
-    color: '#22D3EE',
-    emissive: '#0891B2',
-    emissiveIntensity: 0.25,
-    roughness: 0.16,
-    transparent: true,
-    opacity: 0.88,
-  });
-  const foamMat = new THREE.MeshStandardMaterial({
-    color: '#ECFEFF',
-    emissive: '#A5F3FC',
-    emissiveIntensity: 0.35,
-    roughness: 0.3,
-  });
-  const sakuraMat = new THREE.MeshStandardMaterial({ color: '#FF7EB6', roughness: 0.72 });
-  const sakuraTopMat = new THREE.MeshStandardMaterial({ color: '#FFA8D2', roughness: 0.72 });
-  const oakDarkMat = new THREE.MeshStandardMaterial({ color: '#2F9E44', roughness: 0.78 });
-  const oakTopMat = new THREE.MeshStandardMaterial({ color: '#51CF66', roughness: 0.76 });
-
-  // Helper to sculpt a self-contained floating island with grass cap + dirt lip + tapered rock strata
-  const buildFloatingIslandSlab = (
-    cx: number,
-    topY: number,
-    cz: number,
-    w: number,
-    d: number,
-    depthScale = 1,
-  ) => {
-    const island = new THREE.Group();
-    island.position.set(cx, topY, cz);
-    // Main top grass terrace (top surface rests strictly at local y = 0.0 -> world topY!)
-    addBlock(island, w, 0.36, d, 0, -0.18, 0, grassBright, false, true);
-    // Chamfered corner terrace accent
-    addBlock(island, w + 0.35, 0.24, d - 0.8, 0, -0.18, 0, grassTrim, false, true);
-    // Soil layer underneath
-    addBlock(island, w - 0.15, 0.32, d - 0.15, 0, -0.52, 0, dirtMat, false, true);
-    // Upper rock cliff strata
-    addBlock(island, w - 0.65, 0.72 * depthScale, d - 0.65, 0, -1.04 * depthScale, 0, cliffLight, false, true);
-    // Lower tapered floating rock underside
-    addBlock(island, w - 1.5, 0.65 * depthScale, d - 1.5, 0, -1.70 * depthScale, 0, cliffDark, false, false);
-    scene.add(island);
-    return island;
+  const mats = new Map<string, THREE.MeshStandardMaterial>();
+  const mat = (c: string) => {
+    let m = mats.get(c);
+    if (!m) { m = new THREE.MeshStandardMaterial({color:c, roughness:0.82}); mats.set(c,m); }
+    return m;
   };
+  const b = (g:THREE.Object3D,w:number,h:number,d:number,x:number,y:number,z:number,c:string,shadow=true) =>
+    addBlock(g,w,h,d,x,y,z,mat(c),shadow,true);
+  const light = (c:string) => new THREE.MeshBasicMaterial({color:c});
+  const turf = '#68BE53', stone = '#8E98AA', dark = '#525D73', cream = '#DDE2E8', wood = '#956943';
 
-  // Helper for restrained sculpted voxel trees (no excess props)
-  const buildTree = (x: number, y: number, z: number, kind: 'sakura' | 'oak', scale = 0.82) => {
-    const g = new THREE.Group();
-    g.position.set(x, y, z);
-    g.scale.setScalar(scale);
-    addBlock(g, 0.42, 1.15, 0.42, 0, 0.57, 0, woodRail);
-    const m1 = kind === 'sakura' ? sakuraMat : oakDarkMat;
-    const m2 = kind === 'sakura' ? sakuraTopMat : oakTopMat;
-    addBlock(g, 1.65, 0.62, 1.65, 0, 1.32, 0, m1);
-    addBlock(g, 1.12, 0.48, 1.12, 0.12, 1.82, -0.08, m2);
-    scene.add(g);
-  };
-
-  // Helper for narrow connecting sky/water bridge between two world coordinates
-  const buildBridge = (p1: [number, number, number], p2: [number, number, number]) => {
-    const v1 = new THREE.Vector3(...p1);
-    const v2 = new THREE.Vector3(...p2);
-    const mid = v1.clone().add(v2).multiplyScalar(0.5);
-    const len = v1.distanceTo(v2);
-    const yaw = Math.atan2(v2.x - v1.x, v2.z - v1.z);
-
-    const bGroup = new THREE.Group();
-    bGroup.position.copy(mid);
-    bGroup.rotation.y = yaw;
-    // Narrow wooden walkway + side curbs + small stone end piers
-    addBlock(bGroup, 0.96, 0.14, len, 0, -0.07, 0, woodDeck, true, true);
-    addBlock(bGroup, 0.10, 0.24, len, -0.44, 0.10, 0, woodRail, true, true);
-    addBlock(bGroup, 0.10, 0.24, len, 0.44, 0.10, 0, woodRail, true, true);
-    addBlock(bGroup, 1.04, 0.22, 0.28, 0, 0.08, -len * 0.46, cliffLight, true, true);
-    addBlock(bGroup, 1.04, 0.22, 0.28, 0, 0.08, len * 0.46, cliffLight, true, true);
-    scene.add(bGroup);
-  };
-
-  // Helper to place ONE cleanly scaled Teleport Portal beside each island's pathway
-  const buildPortal = (
-    parent: THREE.Object3D,
-    stationId: StationId,
-    pos: THREE.Vector3,
-    hex: string,
-  ) => {
-    const pGroup = new THREE.Group();
-    pGroup.position.copy(pos);
-
-    addBlock(pGroup, 1.25, 0.10, 1.25, 0, 0.05, 0, darkSlateMat, true, true);
-    const padRing = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.54, 0.62, 0.12, 20),
-      new THREE.MeshBasicMaterial({ color: hex }),
-    );
-    padRing.position.y = 0.09;
-
-    const beam = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.46, 0.50, 1.55, 20, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: hex,
-        transparent: true,
-        opacity: 0.22,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
-    );
-    beam.position.y = 0.88;
-
-    const hoverRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.50, 0.038, 8, 22),
-      new THREE.MeshBasicMaterial({ color: hex }),
-    );
-    hoverRing.rotation.x = Math.PI / 2;
-    hoverRing.position.y = 0.78;
-
-    pGroup.add(padRing, beam, hoverRing);
-    parent.add(pGroup);
-
-    portalBeams.set(stationId, beam);
-    portalRings.set(stationId, padRing);
-    portalHoverRings.set(stationId, hoverRing);
-
-    for (let i = 0; i < 3; i++) {
-      const sp = new THREE.Mesh(
-        new THREE.BoxGeometry(0.09, 0.09, 0.09),
-        new THREE.MeshBasicMaterial({ color: hex }),
-      );
-      const bx = pos.x + Math.cos(i * 2.09) * 0.44;
-      const by = pos.y + 0.45 + i * 0.28;
-      const bz = pos.z + Math.sin(i * 2.09) * 0.44;
-      sp.position.set(bx, by, bz);
-      parent.add(sp);
-      portalSparkles.push({ mesh: sp, basePos: new THREE.Vector3(bx, by, bz), phase: i * 1.6 });
+  // Irregular silhouette formed by a large core and stepped rock/grass edges.
+  function island(id:StationId, x:number,z:number,w:number,d:number) {
+    const g = new THREE.Group(); g.name='island-'+id; g.position.set(x,0,z);
+    const bevel=.48;
+    b(g,w-bevel,.24,d,0,-.12,0,turf,false);
+    b(g,w,.24,d-bevel,0,-.12,0,turf,false);
+    b(g,w-.18,.24,d-.18,0,-.35,0,'#8B6543');
+    b(g,w-.55,.70,d-.55,0,-.82,0,stone);
+    b(g,w-1.3,.57,d-1.3,0,-1.45,0,dark);
+    // Edge detailing: staggered individual voxel strata instead of a single smooth cliff.
+    const n=Math.floor((w-.8)/.64);
+    for(let i=0;i<n;i++){
+      const vx=(i-(n-1)/2)*.64;
+      const h=.55+((i*5)%3)*.19;
+      b(g,.61,h,.52,vx,-.47-h/2,d/2-.28,i%3===0?'#B0B9C8':'#77849A');
+      if(i%3===1)b(g,.59,.15,.52,vx,-.13,d/2-.25,'#83CE60',false);
+      if(i>0&&i<n-1)b(g,.61,.52,.36,vx,-.83,-d/2+.16,'#68758D');
     }
-  };
-
-  // Helper for subtle island street lantern + flowers
-  const addLantern = (parent: THREE.Object3D, x: number, y: number, z: number) => {
-    addBlock(parent, 0.13, 0.68, 0.13, x, y + 0.34, z, darkSlateMat);
-    addBlock(
-      parent,
-      0.24,
-      0.24,
-      0.24,
-      x,
-      y + 0.75,
-      z,
-      new THREE.MeshBasicMaterial({ color: '#FFF380' }),
-      false,
-      false,
-    );
-    addBlock(parent, 0.28, 0.07, 0.28, x, y + 0.90, z, slateMat);
-  };
-
-  // =========================================================================
-  // ISLAND 1 (CENTRAL): PARADOX HQ — Open-Air Cutaway Command Plaza
-  // =========================================================================
-  buildFloatingIslandSlab(0, 0.0, -1.65, 7.2, 6.2, 1.15);
-
-  // Clean stone courtyard paths linking Collaboration Plaza & 3 bridges
-  addBlock(scene, 4.6, 0.06, 4.1, 0, 0.03, -1.45, pathStone, false, true);
-  // Front scenic water channel rim + micro-waterfall along HQ's front edge
-  addBlock(scene, 3.0, 0.14, 0.75, 0.2, 0.02, 1.15, waterMat, false, true);
-  addBlock(scene, 0.95, 1.35, 0.32, 0.2, -0.68, 1.55, waterMat, false, false);
-  addBlock(scene, 1.35, 0.24, 0.55, 0.2, -1.38, 1.62, foamMat, false, false);
-
-  const hqGroup = new THREE.Group();
-  hqGroup.userData.stationId = 'paradox-hq';
-  // Recessed rear cutaway wall (`z = -4.2`) leaving entire front & middle workspace OPEN!
-  addBlock(hqGroup, 5.2, 1.85, 0.42, 0, 0.92, -4.15, slateMat);
-  // High rooftop crown + TrustNet cube emblem well above Paradox's head (y = 2.0..3.1)
-  addBlock(hqGroup, 2.7, 0.95, 0.75, 0, 2.30, -4.05, slateMat);
-  addBlock(hqGroup, 2.85, 0.22, 0.85, 0, 2.86, -4.05, goldMat);
-
-  const hqEmblem = new THREE.Mesh(
-    new THREE.BoxGeometry(0.68, 0.68, 0.12),
-    new THREE.MeshBasicMaterial({ map: createLogoPlaqueTexture() }),
-  );
-  hqEmblem.position.set(0, 2.34, -3.62);
-  hqGroup.add(hqEmblem);
-
-  // Small sleek satellite dish on back parapet
-  const dish = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.38, 0.12, 0.16, 14),
-    new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.35 }),
-  );
-  dish.position.set(1.85, 2.25, -4.0);
-  dish.rotation.set(0.6, -0.35, -0.25);
-  hqGroup.add(dish);
-
-  // Clean angled header sign perched ABOVE the monitors, never obscuring Paradox or team!
-  const hqSign = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.65, 0.56),
-    new THREE.MeshBasicMaterial({ map: createSignTexture('PARADOX HQ', '#F5FF00', 'cube') }),
-  );
-  hqSign.position.set(0, 1.72, -3.88);
-  hqGroup.add(hqSign);
-
-  // 3 Wide Cyan Monitors along rear cutaway wall
-  const hqScreenMat = new THREE.MeshBasicMaterial({ map: createScreenTexture('hq') });
-  for (const [sx, sy, sz, ry] of [
-    [-1.42, 0.96, -3.76, 0.18],
-    [0, 0.96, -3.88, 0],
-    [1.42, 0.96, -3.76, -0.18],
-  ]) {
-    const scr = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 0.66), hqScreenMat);
-    scr.position.set(sx, sy, sz);
-    scr.rotation.y = ry;
-    hqGroup.add(scr);
+    for(const side of [-1,1]){
+      const m=Math.floor((d-.8)/.64);
+      for(let j=0;j<m;j++){
+        const vz=(j-(m-1)/2)*.64;
+        const h=.44+(j%3)*.16;
+        b(g,.46,h,.60,side*(w/2-.23),-.40-h/2,vz,j%2?'#93A1B6':'#78879D');
+      }
+    }
+    scene.add(g); return g;
+  }
+  function tree(g:THREE.Object3D,x:number,z:number,pink=false,scale=.76) {
+    const t=new THREE.Group(); t.position.set(x,0,z); t.scale.setScalar(scale);
+    b(t,.29,1.1,.29,0,.55,0,'#815A36');
+    const colors=pink?['#E77BB0','#F4A1C6','#FFC7DC']:['#318849','#55AE5A','#89CE61'];
+    // A few individual leaf clusters, not a stacked pyramid.
+    for(const [i,dx,dy,dz] of [[0,-.36,1.34,0],[1,.34,1.38,.05],[1,0,1.34,-.37],[2,-.08,1.82,-.02],[0,0,1.14,.29]])
+      b(t,.84,.59,.80,dx,dy,dz,colors[i]);
+    g.add(t);
+  }
+  function path(g:THREE.Object3D,x:number,z:number,w:number,d:number) {
+    b(g,w,.045,d,x,.0225,z,cream,false);
+    const cols=Math.max(1,Math.floor(w/.63)), rows=Math.max(1,Math.floor(d/.63));
+    for(let i=0;i<cols;i++)for(let j=0;j<rows;j++){
+      if((i+j)%4===0) b(g,w/cols-.035,.015,d/rows-.035,x-w/2+(i+.5)*w/cols,.052,z-d/2+(j+.5)*d/rows,'#C7CDD6',false);
+    }
+  }
+  function lamp(g:THREE.Object3D,x:number,z:number) {
+    b(g,.13,.58,.13,x,.29,z,'#354051');
+    addBlock(g,.24,.21,.24,x,.68,z,light('#FFF2A3'),false,false);
+    b(g,.29,.075,.29,x,.82,z,'#354051');
+  }
+  function bridge(a:THREE.Vector3,c:THREE.Vector3) {
+    const g=new THREE.Group(),mid=a.clone().add(c).multiplyScalar(.5),len=a.distanceTo(c);
+    g.position.copy(mid); g.rotation.y=Math.atan2(c.x-a.x,c.z-a.z);
+    const count=Math.ceil(len/.23),span=len/count;
+    for(let i=0;i<count;i++)
+      b(g,.91,.13,span-.022,0,-.065,-len/2+(i+.5)*span,i%3?'#AD8056':'#BF9164');
+    for(const side of [-1,1]){
+      b(g,.11,.12,len,side*.46,.08,0,'#744D35');
+      for(let i=0;i<3;i++) b(g,.095,.25,.095,side*.46,.125,-len*.44+i*len*.44,'#744D35');
+    }
+    scene.add(g);
+  }
+  function portal(id:StationId, color:string) {
+    const pos=ISLAND_COORDS[id].portalPos;
+    const g=new THREE.Group();g.position.copy(pos);g.name='portal-'+id;scene.add(g);
+    b(g,1.05,.09,1.05,0,.045,0,'#344053');
+    const ring=new THREE.Mesh(new THREE.TorusGeometry(.43,.05,8,32),light(color));
+    ring.rotation.x=-Math.PI/2;ring.position.y=.10;g.add(ring);
+    const beam=new THREE.Mesh(new THREE.CylinderGeometry(.39,.39,1.42,24,1,true),
+      new THREE.MeshBasicMaterial({color,transparent:true,opacity:.12,depthWrite:false,side:THREE.DoubleSide}));
+    beam.position.y=.76;g.add(beam);
+    const rim=new THREE.Mesh(new THREE.TorusGeometry(.40,.035,8,30),light(color));
+    rim.rotation.x=-Math.PI/2;rim.position.y=.8;g.add(rim);
+    portalRings.set(id,ring);portalBeams.set(id,beam);portalHoverRings.set(id,rim);
+    for(let i=0;i<3;i++){
+      const sparkle=new THREE.Mesh(new THREE.BoxGeometry(.065,.065,.065),light(color));
+      const basePos=pos.clone().add(new THREE.Vector3(Math.cos(i*2.09)*.38,.35+i*.27,Math.sin(i*2.09)*.38));
+      sparkle.position.copy(basePos);scene.add(sparkle);portalSparkles.push({mesh:sparkle,basePos,phase:i*1.6});
+    }
+  }
+  function sign(g:THREE.Object3D,text:string,c:string,icon:'cube'|'microscope'|'chart'|'shield',x:number,y:number,z:number,w:number) {
+    b(g,w+.07,.52,.12,x,y,z-.07,'#10131B');
+    const m=new THREE.Mesh(new THREE.PlaneGeometry(w,.46),new THREE.MeshBasicMaterial({map:createSignTexture(text,c,icon)}));
+    m.position.set(x,y,z);g.add(m);
+  }
+  function screen(g:THREE.Object3D,kind:'hq'|'dna'|'analytics'|'security',x:number,y:number,z:number,w=1.05,rotation=0){
+    const f=new THREE.Group();f.position.set(x,y,z);f.rotation.y=rotation;
+    b(f,w+.09,.71,.10,0,0,0,'#1E2738');
+    const m=new THREE.Mesh(new THREE.PlaneGeometry(w,.62),new THREE.MeshBasicMaterial({map:createScreenTexture(kind)}));
+    m.position.z=.057;f.add(m);g.add(f);
+  }
+  function desk(g:THREE.Object3D,x:number,z:number,w=1.55){
+    b(g,w,.1,.6,x,.56,z,'#E2E6EA');
+    for(const a of [-1,1])for(const d of [-1,1])b(g,.085,.51,.085,x+a*(w/2-.08),.255,z+d*.23,'#566274');
+  }
+  function station(id:StationId,x:number,z:number,c:string,darker:string,label:string,kind:'dna'|'analytics'|'security',icon:'microscope'|'chart'|'shield'){
+    const g=new THREE.Group();g.userData.stationId=id;g.position.set(x,0,z);
+    // Open-front bay, back wall + side posts, no tall front wall to occlude agents.
+    b(g,2.95,.14,1.7,0,.07,0,'#A5AFBE');
+    b(g,2.80,1.65,.22,0,.83,-.66,c);
+    b(g,.24,1.78,.22,-1.25,.89,.61,darker);
+    b(g,.24,1.78,.22,1.25,.89,.61,darker);
+    b(g,2.99,.17,1.52,0,1.87,-.04,c);
+    b(g,2.72,.10,1.25,0,2.0,-.08,darker);
+    b(g,1.60,.13,.75,.22,2.12,-.23,c);
+    for(const a of [-1,1])b(g,.11,.10,1.25,a*1.36,1.99,-.05,'#E7EDF0');
+    sign(g,label,c,icon,0,1.79,.80,2.38);
+    screen(g,kind,0,1.04,-.51,1.35);
+    desk(g,0,-.25,1.68);
+    if(kind==='dna'){
+      for(let i=0;i<3;i++)b(g,.15,.20+i*.055,.15,-.60+i*.24,.66+i*.025,-.15,i%2?'#F8A6D0':'#20DCEB');
+    }else{
+      b(g,.55,.06,.28,0,.64,-.19,'#2B3545');
+      for(let i=0;i<4;i++)b(g,.12,.025,.08,-.21+i*.14,.69,-.13,'#88E5EE',false);
+    }
+    scene.add(g);stationGroups.set(id,g);
   }
 
-  // Paradox Computer Desk (rear-center, slim & low so Paradox's body & legs stay clearly visible)
-  addBlock(hqGroup, 1.45, 0.48, 0.52, 0, 0.24, -3.15, darkSlateMat);
-  addBlock(hqGroup, 0.44, 0.04, 0.30, 0, 0.50, -3.12, inkMat, false, false);
-  addBlock(hqGroup, 0.44, 0.26, 0.04, 0, 0.62, -3.26, new THREE.MeshBasicMaterial({ color: '#00E5F0' }), false, false);
+  const hq=island('paradox-hq',0,-1.02,6.5,5.7);
+  path(hq,0,.0,5.0,4.35);
+  tree(hq,-2.6,-2.0,true,.67);tree(hq,2.6,-2.0,false,.68);
+  lamp(hq,-2.1,1.9);lamp(hq,2.1,1.9);
+  // A miniature waterfall on the outer cliff, away from standing space.
+  const water=new THREE.MeshStandardMaterial({color:'#2DC6E6',roughness:.28,emissive:'#1084C7',emissiveIntensity:.12});
+  addBlock(hq,.78,.045,.65,-2.65,.028,1.98,water,false,true);
+  addBlock(hq,.76,1.22,.13,-2.65,-.62,2.85,water,false,false);
+  const HQ=new THREE.Group();HQ.userData.stationId='paradox-hq';
+  const gray='#6C788D', hdark='#404E65', yellow='#F5DE27';
+  // Command centre is open front: tall stepped tower behind the characters.
+  b(HQ,4.4,.15,1.4,0,.075,-3.0,'#A8B4C4');
+  b(HQ,4.3,1.62,.25,0,.81,-3.60,gray);
+  b(HQ,.42,1.86,.34,-2.02,.93,-3.2,hdark);
+  b(HQ,.42,1.86,.34,2.02,.93,-3.2,hdark);
+  b(HQ,2.55,1.15,.72,0,2.16,-3.55,gray);
+  b(HQ,2.78,.15,.85,0,2.78,-3.55,yellow);
+  b(HQ,2.36,.11,.70,0,2.91,-3.55,'#BFC8D5');
+  b(HQ,.11,.51,.11,-.9,3.21,-3.55,hdark);
+  b(HQ,.20,.12,.20,-.9,3.51,-3.55,yellow);
+  const logo=new THREE.Mesh(new THREE.BoxGeometry(.64,.64,.10),new THREE.MeshBasicMaterial({map:createLogoPlaqueTexture()}));
+  logo.position.set(0,2.25,-3.1);HQ.add(logo);
+  sign(HQ,'PARADOX HQ','#F5FF00','cube',0,1.61,-3.42,2.78);
+  screen(HQ,'hq',-1.31,.97,-3.38,1.06,.16);
+  screen(HQ,'hq',0,.97,-3.37,1.06);
+  screen(HQ,'analytics',1.31,.97,-3.38,1.06,-.16);
+  desk(HQ,0,-3.02,2.2);
+  // Open-legged low table, positioned behind the four standing collaboration slots.
+  const collabTop=new THREE.Mesh(new THREE.CylinderGeometry(.81,.81,.11,24),mat('#B6C1D0'));
+  collabTop.position.set(0,.49,-1.55);collabTop.castShadow=true;HQ.add(collabTop);
+  for(let i=0;i<4;i++){
+    const a=i*Math.PI/2+Math.PI/4;b(HQ,.13,.44,.13,Math.cos(a)*.57,.22,-1.55+Math.sin(a)*.57,hdark);
+  }
+  const hqCollabRing=new THREE.Mesh(new THREE.TorusGeometry(.81,.033,8,32),new THREE.MeshStandardMaterial({color:'#00E5F0',emissive:'#00E5F0',emissiveIntensity:.55}));
+  hqCollabRing.rotation.x=-Math.PI/2;hqCollabRing.position.set(0,.55,-1.55);HQ.add(hqCollabRing);
+  b(HQ,.34,.03,.24,0,.58,-1.55,'#1D2939');
+  b(HQ,.34,.23,.035,0,.70,-1.67,'#76BCCC');
+  scene.add(HQ);stationGroups.set('paradox-hq',HQ);
 
-  // Low Open Collaboration Table (y=0.0..0.46) centered cleanly in open HQ courtyard
-  const collabBase = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.82, 0.90, 0.36, 20),
-    slateMat,
-  );
-  collabBase.position.set(0, 0.18, -1.35);
-  collabBase.castShadow = true;
-  const collabTop = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.96, 0.96, 0.10, 24),
-    new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.32 }),
-  );
-  collabTop.position.set(0, 0.41, -1.35);
-  const hqCollabRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.96, 0.055, 10, 32),
-    new THREE.MeshStandardMaterial({
-      color: '#00E5F0',
-      emissive: '#00E5F0',
-      emissiveIntensity: 0.6,
-    }),
-  );
-  hqCollabRing.rotation.x = Math.PI / 2;
-  hqCollabRing.position.set(0, 0.41, -1.35);
-  hqGroup.add(collabBase, collabTop, hqCollabRing);
+  const research=island('research-lab',-7.40,-2.25,4.8,4.4);
+  path(research,.10,.25,3.9,3.25);tree(research,-1.75,-1.6,false,.68);
+  lamp(research,-1.55,1.56);
+  station('research-lab',-7.55,-3.35,'#41C8DD','#237B91','RESEARCH LAB','dna','microscope');
 
-  // HQ Portal off to left plaza beside bridge approach (never in front of Paradox)
-  buildPortal(scene, 'paradox-hq', ISLAND_COORDS['paradox-hq'].portalPos, '#F5FF00');
-  addLantern(scene, -2.55, 0.0, -2.45);
-  addLantern(scene, 2.55, 0.0, -2.45);
-  buildTree(-2.7, 0.0, -4.1, 'sakura', 0.78);
-  buildTree(2.7, 0.0, -4.1, 'oak', 0.78);
-  scene.add(hqGroup);
-  stationGroups.set('paradox-hq', hqGroup);
+  const analytics=island('analytics-center',7.40,-2.25,4.8,4.4);
+  path(analytics,-.10,.25,3.9,3.25);tree(analytics,1.75,-1.6,true,.68);
+  lamp(analytics,1.55,1.56);
+  station('analytics-center',7.55,-3.35,'#FFDA36','#B68D22','ANALYTICS','analytics','chart');
 
-  // =========================================================================
-  // ISLAND 2 (UPPER-LEFT): RESEARCH LAB — Separate Island + Cutaway Pavilion
-  // =========================================================================
-  buildFloatingIslandSlab(-7.7, 0.35, -3.7, 4.9, 4.3, 1.0);
-  addBlock(scene, 2.8, 0.05, 2.4, -7.25, 0.38, -3.05, pathStone, false, true);
+  const security=island('security-lab',5.05,4.82,5.1,4.25);
+  path(security,0,.15,4.25,3.25);tree(security,1.80,-1.48,true,.63);
+  lamp(security,-1.68,1.55);
+  station('security-lab',5.08,3.65,'#F78CB8','#B84D83','SECURITY LAB','security','shield');
 
-  const resGroup = new THREE.Group();
-  resGroup.userData.stationId = 'research-lab';
-  resGroup.position.set(-8.35, 0.35, -4.75);
-  resGroup.rotation.y = 0.28;
+  // Connections end exactly at platform edges, with air gaps still visible.
+  bridge(new THREE.Vector3(-5.02,0,-1.80),new THREE.Vector3(-3.24,0,-1.0));
+  bridge(new THREE.Vector3(3.24,0,-1.0),new THREE.Vector3(5.02,0,-1.80));
+  bridge(new THREE.Vector3(2.05,0,1.82),new THREE.Vector3(3.70,0,2.71));
+  portal('paradox-hq','#F7E51C');portal('research-lab','#00E5F0');portal('analytics-center','#00E5F0');portal('security-lab','#00E5F0');
 
-  const cyanBody = new THREE.MeshStandardMaterial({ color: '#22D3EE', roughness: 0.5 });
-  const cyanDark = new THREE.MeshStandardMaterial({ color: '#0891B2', roughness: 0.58 });
-  // Compact cutaway L-shape pushed back on island so avatar stands completely open in front
-  addBlock(resGroup, 3.1, 1.75, 0.36, 0, 0.87, -0.55, cyanBody);
-  addBlock(resGroup, 0.36, 1.75, 1.75, -1.37, 0.87, 0.15, cyanDark);
-  addBlock(resGroup, 3.25, 0.22, 1.15, 0, 1.85, -0.22, slateMat);
-  addBlock(resGroup, 0.08, 0.55, 0.08, -0.8, 2.22, -0.3, inkMat);
-
-  const resSign = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.3, 0.50),
-    new THREE.MeshBasicMaterial({ map: createSignTexture('RESEARCH LAB', '#00E5F0', 'microscope') }),
-  );
-  resSign.position.set(0, 1.72, 0.42);
-  resGroup.add(resSign);
-
-  const dnaScreen = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.32, 0.78),
-    new THREE.MeshBasicMaterial({ map: createScreenTexture('dna') }),
-  );
-  dnaScreen.position.set(-0.2, 1.05, -0.33);
-  resGroup.add(dnaScreen);
-
-  addBlock(resGroup, 1.65, 0.45, 0.55, 0.15, 0.22, 0.02, pathStone);
-  addBlock(resGroup, 0.15, 0.26, 0.15, -0.35, 0.58, 0.04, sakuraMat, false, false);
-  addBlock(resGroup, 0.15, 0.32, 0.15, -0.10, 0.61, 0.04, cyanBody, false, false);
-
-  scene.add(resGroup);
-  stationGroups.set('research-lab', resGroup);
-  buildPortal(scene, 'research-lab', ISLAND_COORDS['research-lab'].portalPos, '#00E5F0');
-  buildTree(-9.4, 0.35, -4.9, 'oak', 0.76);
-
-  // =========================================================================
-  // ISLAND 3 (UPPER-RIGHT): ANALYTICS CENTER — Separate Island + Cutaway Pavilion
-  // =========================================================================
-  buildFloatingIslandSlab(7.7, 0.35, -3.7, 4.9, 4.3, 1.0);
-  addBlock(scene, 2.8, 0.05, 2.4, 7.25, 0.38, -3.05, pathStone, false, true);
-
-  const anaGroup = new THREE.Group();
-  anaGroup.userData.stationId = 'analytics-center';
-  anaGroup.position.set(8.35, 0.35, -4.75);
-  anaGroup.rotation.y = -0.28;
-
-  const yellowWall = new THREE.MeshStandardMaterial({ color: '#FACC15', roughness: 0.48 });
-  const yellowDark = new THREE.MeshStandardMaterial({ color: '#CA8A04', roughness: 0.58 });
-  addBlock(anaGroup, 3.1, 1.75, 0.36, 0, 0.87, -0.55, yellowWall);
-  addBlock(anaGroup, 0.36, 1.75, 1.75, 1.37, 0.87, 0.15, yellowDark);
-  addBlock(anaGroup, 3.25, 0.22, 1.15, 0, 1.85, -0.22, slateMat);
-
-  const anaSign = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.3, 0.50),
-    new THREE.MeshBasicMaterial({ map: createSignTexture('ANALYTICS', '#F5FF00', 'chart') }),
-  );
-  anaSign.position.set(0, 1.72, 0.42);
-  anaGroup.add(anaSign);
-
-  const anaScreen = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.42, 0.80),
-    new THREE.MeshBasicMaterial({ map: createScreenTexture('analytics') }),
-  );
-  anaScreen.position.set(0.15, 1.05, -0.33);
-  anaGroup.add(anaScreen);
-
-  addBlock(anaGroup, 1.65, 0.45, 0.55, -0.15, 0.22, 0.02, pathStone);
-  addBlock(anaGroup, 0.42, 0.07, 0.28, -0.3, 0.48, 0.04, darkSlateMat);
-
-  scene.add(anaGroup);
-  stationGroups.set('analytics-center', anaGroup);
-  buildPortal(scene, 'analytics-center', ISLAND_COORDS['analytics-center'].portalPos, '#00E5F0');
-  buildTree(9.4, 0.35, -4.9, 'sakura', 0.76);
-
-  // =========================================================================
-  // ISLAND 4 (LOWER-RIGHT): SECURITY LAB — Rear Cutaway Console + Open Front Plaza
-  // Wall tucked on the back edge (z = 2.05) so Sentinel-Verify & cage stand 100% open in front!
-  // =========================================================================
-  buildFloatingIslandSlab(6.1, -0.15, 3.35, 5.1, 4.5, 0.95);
-  addBlock(scene, 3.5, 0.05, 2.5, 5.95, -0.12, 3.65, pathStone, false, true);
-
-  const secGroup = new THREE.Group();
-  secGroup.userData.stationId = 'security-lab';
-  secGroup.position.set(6.75, -0.15, 2.15);
-  secGroup.rotation.y = -0.25;
-
-  const pinkMain = new THREE.MeshStandardMaterial({ color: '#FF77BD', roughness: 0.48 });
-  const pinkDark = new THREE.MeshStandardMaterial({ color: '#DB2777', roughness: 0.58 });
-  addBlock(secGroup, 2.8, 1.50, 0.32, 0, 0.75, -0.40, pinkMain);
-  addBlock(secGroup, 0.32, 1.50, 1.25, 1.24, 0.75, 0.08, pinkDark);
-  addBlock(secGroup, 2.95, 0.18, 0.88, 0, 1.58, -0.15, slateMat);
-
-  const secSign = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.15, 0.44),
-    new THREE.MeshBasicMaterial({ map: createSignTexture('SECURITY LAB', '#FF77BD', 'shield') }),
-  );
-  secSign.position.set(0, 1.46, 0.32);
-  secGroup.add(secSign);
-
-  const secScreen = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.28, 0.68),
-    new THREE.MeshBasicMaterial({ map: createScreenTexture('security') }),
-  );
-  secScreen.position.set(0.05, 0.92, -0.22);
-  secGroup.add(secScreen);
-
-  addBlock(secGroup, 1.35, 0.40, 0.46, -0.1, 0.20, 0.04, darkSlateMat);
-
-  scene.add(secGroup);
-  stationGroups.set('security-lab', secGroup);
-  buildPortal(scene, 'security-lab', ISLAND_COORDS['security-lab'].portalPos, '#00E5F0');
-  buildTree(7.85, -0.15, 1.9, 'sakura', 0.72);
-
-  // =========================================================================
-  // 3 NARROW INTER-ISLAND BRIDGES OVER VISIBLE OPEN AIR / WATER GAPS
-  // =========================================================================
-  // Research Lab Island <-> Central HQ Island
-  buildBridge([-5.25, 0.35, -3.15], [-3.55, 0.0, -2.45]);
-  // Analytics Center Island <-> Central HQ Island
-  buildBridge([5.25, 0.35, -3.15], [3.55, 0.0, -2.45]);
-  // Security Lab Island <-> Central HQ Island
-  buildBridge([4.45, -0.15, 1.85], [2.85, 0.0, 0.45]);
-
-  return {
-    stationGroups,
-    portalBeams,
-    portalRings,
-    portalHoverRings,
-    portalSparkles,
-    hqCollabRing,
-  };
+  return {stationGroups,portalBeams,portalRings,portalHoverRings,portalSparkles,hqCollabRing};
 }
+

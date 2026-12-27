@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { AgentDNA } from '../../types/trustnet';
 
 export interface CharacterRig {
@@ -190,6 +191,17 @@ function addLock(
   return mesh;
 }
 
+// Beveled voxel form keeps silhouettes blocky while softening visible face, clothing and hair edges.
+function addSoftLock(parent: THREE.Object3D, w:number,h:number,d:number,
+  x:number,y:number,z:number,rx:number,ry:number,rz:number,
+  mat:THREE.Material, radius=.035): THREE.Mesh {
+  const mesh = new THREE.Mesh(new RoundedBoxGeometry(w,h,d,2,Math.min(radius,w/3,h/3,d/3)),mat);
+  mesh.position.set(x,y,z);
+  mesh.rotation.set(rx,ry,rz);
+  mesh.castShadow=true; mesh.receiveShadow=true; parent.add(mesh);
+  return mesh;
+}
+
 function addTaperedTuft(
   parent: THREE.Object3D,
   topR: number,
@@ -279,7 +291,7 @@ export function buildCharacterRig(agent: AgentDNA): CharacterRig {
 
   // Waist belt + Detailed Jacket/Hoodie Torso (y = 0.50 to 1.00)
   addLock(root, 0.48, 0.07, 0.30, 0, 0.50, 0, 0, 0, 0, jacketDarkMat);
-  addLock(root, 0.54, 0.48, 0.35, 0, 0.76, 0, 0, 0, 0, jacketMat);
+  addSoftLock(root, 0.54, 0.48, 0.35, 0, 0.76, 0, 0, 0, 0, jacketMat);
   // Crisp inner shirt V-front
   addLock(root, 0.22, 0.44, 0.37, 0, 0.76, 0.015, 0, 0, 0, shirtMat, false);
   addLock(root, 0.13, 0.44, 0.05, -0.15, 0.76, 0.18, 0, 0, 0.08, jacketDarkMat, false);
@@ -377,7 +389,7 @@ export function buildCharacterRig(agent: AgentDNA): CharacterRig {
   const head = new THREE.Group();
   head.position.set(0, 1.33, 0);
   addLock(head, 0.20, 0.12, 0.18, 0, -0.25, 0, 0, 0, 0, skinMat, false);
-  addLock(head, 0.54, 0.48, 0.50, 0, 0.02, 0, 0, 0, 0, skinMat);
+  addSoftLock(head, 0.54, 0.48, 0.50, 0, 0.02, 0, 0, 0, 0, skinMat, .055);
   addLock(head, 0.06, 0.13, 0.10, -0.28, -0.02, 0, 0, 0, 0, skinMat, false);
   addLock(head, 0.06, 0.13, 0.10, 0.28, -0.02, 0, 0, 0, 0, skinMat, false);
 
@@ -399,8 +411,8 @@ export function buildCharacterRig(agent: AgentDNA): CharacterRig {
   addLock(head, 0.10, 0.022, 0.024, 0, -0.14, 0.255, 0, 0, 0, inkMat, false);
 
   if (palette.hairKind === 'paradox-fluffy') {
-    addLock(head, 0.56, 0.18, 0.50, 0, 0.21, -0.02, 0, 0, 0, hairShadeMat);
-    addLock(head, 0.54, 0.42, 0.17, 0, 0.03, -0.26, 0.08, 0, 0, hairShadeMat);
+    addSoftLock(head, 0.56, 0.20, 0.50, 0, 0.23, -0.02, 0.03, 0.06, -0.07, hairShadeMat, .052);
+    addSoftLock(head, 0.54, 0.42, 0.17, 0, 0.03, -0.26, 0.08, 0, 0, hairShadeMat, .045);
 
     addTaperedTuft(head, 0.03, 0.13, 0.32, -0.21, 0.04, -0.30, -0.45, 0.2, 0.38, hairMat);
     addTaperedTuft(head, 0.03, 0.13, 0.34, 0.0, 0.05, -0.33, -0.52, 0, 0, hairMat);
@@ -413,20 +425,21 @@ export function buildCharacterRig(agent: AgentDNA): CharacterRig {
     addLock(head, 0.08, 0.20, 0.20, -0.28, 0.13, 0.04, 0, 0, 0.15, hairMat);
     addLock(head, 0.08, 0.20, 0.20, 0.28, 0.13, 0.04, 0, 0, -0.15, hairMat);
 
-    addTaperedTuft(head, 0.10, 0.02, 0.24, -0.20, 0.17, 0.27, 0.32, 0.2, 0.35, hairMat);
-    addTaperedTuft(head, 0.11, 0.02, 0.25, -0.07, 0.18, 0.29, 0.36, 0.1, 0.16, hairMat);
-    addTaperedTuft(head, 0.10, 0.02, 0.22, 0.06, 0.20, 0.29, 0.34, -0.1, -0.22, hairMat);
-    addTaperedTuft(head, 0.10, 0.02, 0.24, 0.19, 0.18, 0.27, 0.32, -0.2, -0.36, hairMat);
-
-    addTaperedTuft(head, 0.02, 0.15, 0.32, 0.0, 0.40, 0.02, 0.06, 0.4, -0.08, hairMat);
-    addTaperedTuft(head, 0.02, 0.14, 0.30, -0.18, 0.37, 0.08, 0.22, 0.3, 0.52, hairMat);
-    addTaperedTuft(head, 0.02, 0.14, 0.30, 0.18, 0.37, 0.08, 0.22, -0.3, -0.50, hairMat);
-    addTaperedTuft(head, 0.02, 0.14, 0.30, -0.17, 0.36, -0.13, -0.30, 0.2, 0.48, hairMat);
-    addTaperedTuft(head, 0.02, 0.14, 0.30, 0.17, 0.36, -0.13, -0.30, -0.2, -0.48, hairMat);
-    addTaperedTuft(head, 0.02, 0.13, 0.26, -0.31, 0.26, 0.01, 0.05, 0, 0.85, hairMat);
-    addTaperedTuft(head, 0.02, 0.13, 0.26, 0.31, 0.26, 0.01, 0.05, 0, -0.85, hairMat);
-    addTaperedTuft(head, 0.02, 0.13, 0.26, -0.05, 0.34, 0.20, 0.58, 0.1, 0.14, hairMat);
-    addTaperedTuft(head, 0.02, 0.13, 0.26, 0.11, 0.34, 0.19, 0.54, -0.2, -0.28, hairMat);
+    // Swept fringe: overlapping beveled clumps with varied lengths, not a row of cones.
+    addSoftLock(head,.16,.25,.17,-.19,.19,.25,.29,.08,.42,hairMat,.045);
+    addSoftLock(head,.17,.29,.19,-.055,.22,.27,.29,-.04,.30,hairMat,.045);
+    addSoftLock(head,.15,.25,.18,.09,.23,.26,.27,-.10,-.16,hairMat,.043);
+    addSoftLock(head,.15,.20,.16,.22,.19,.23,.24,-.14,-.40,hairMat,.041);
+    // Layered uneven crown clumps and a handful of outward spikes.
+    addSoftLock(head,.26,.26,.27,-.13,.37,-.06,.09,.15,.24,hairMat,.052);
+    addSoftLock(head,.24,.27,.25,.10,.42,-.045,-.10,.23,-.23,hairMat,.055);
+    addSoftLock(head,.24,.22,.28,-.02,.37,.15,.25,-.05,.18,hairMat,.052);
+    addSoftLock(head,.22,.20,.25,.19,.33,.04,.18,-.15,-.31,hairMat,.046);
+    addSoftLock(head,.19,.20,.20,-.24,.30,.06,-.09,.05,.40,hairMat,.049);
+    addTaperedTuft(head,.02,.10,.24,-.27,.34,-.12,-.30,.2,.66,hairMat);
+    addTaperedTuft(head,.02,.11,.25,.23,.39,-.14,-.32,-.2,-.56,hairMat);
+    addTaperedTuft(head,.02,.10,.22,.25,.29,.12,.16,-.1,-.77,hairMat);
+    addTaperedTuft(head,.02,.09,.22,-.28,.26,.10,.20,.1,.71,hairMat);
   } else if (palette.hairKind === 'spiky-guardian') {
     addLock(head, 0.56, 0.17, 0.52, 0, 0.21, -0.02, 0, 0, 0, hairShadeMat);
     addLock(head, 0.54, 0.36, 0.14, 0, 0.05, -0.26, 0.05, 0, 0, hairShadeMat);
@@ -538,3 +551,4 @@ export function buildCharacterRig(agent: AgentDNA): CharacterRig {
     bodyMatList,
   };
 }
+
