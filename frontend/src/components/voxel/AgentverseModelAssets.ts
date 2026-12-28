@@ -3,14 +3,14 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { AgentDNA, StationId } from '../../types/trustnet';
 import type { CharacterRig } from './VoxelCharacterBuilder';
-import { ISLAND_COORDS, type CampusEnvironment } from './VoxelCampusBuilder';
+import { VISUAL_ISLAND_COORDS, type CampusEnvironment, type VisualStationId } from './VoxelCampusBuilder';
 
 const REQUIRED = [
   'paradox','atlas_research','quanta_calc','sentinel_verify','paradox_hq',
   'research_lab','analytics_center','security_lab','island_hq','island_specialist',
   'bridge','portal_gold','portal_cyan'
 ] as const;
-const OPTIONAL = ['oak_tree','sakura_tree','lantern','flower_patch','waterfall','collaboration_table','optional_lyra','optional_orion','optional_build_studio','workstation','chair','stone_steps'] as const;
+const OPTIONAL = ['oak_tree','sakura_tree','lantern','flower_patch','waterfall','collaboration_table','optional_lyra','optional_orion','optional_build_studio','workstation','chair','stone_steps','forge_core','ledger_prime','aegis_audit'] as const;
 export type AssetName = typeof REQUIRED[number] | typeof OPTIONAL[number];
 export type CampusAssets = Map<AssetName, THREE.Group>;
 
@@ -86,10 +86,10 @@ function addAsset(parent:THREE.Object3D,assets:CampusAssets,name:AssetName,posit
 }
 const v=(x:number,y:number,z:number)=>new THREE.Vector3(x,y,z);
 export function buildAssetCampus(scene:THREE.Scene,assets:CampusAssets):CampusEnvironment {
-  const stationGroups = new Map<StationId,THREE.Group>();
-  const portalBeams = new Map<StationId,THREE.Mesh>();
-  const portalRings = new Map<StationId,THREE.Mesh>();
-  const portalHoverRings = new Map<StationId,THREE.Mesh>();
+  const stationGroups = new Map<VisualStationId,THREE.Group>();
+  const portalBeams = new Map<VisualStationId,THREE.Mesh>();
+  const portalRings = new Map<VisualStationId,THREE.Mesh>();
+  const portalHoverRings = new Map<VisualStationId,THREE.Mesh>();
   const portalSparkles:CampusEnvironment['portalSparkles']=[];
   const floor=.044;
   // Terrain roots are entirely separate, and the bridge meshes alone span the gaps.
@@ -97,6 +97,10 @@ export function buildAssetCampus(scene:THREE.Scene,assets:CampusAssets):CampusEn
   addAsset(scene,assets,'island_specialist',v(-7.4,0,-2.25));
   addAsset(scene,assets,'island_specialist',v(7.4,0,-2.25));
   addAsset(scene,assets,'island_specialist',v(5.05,0,4.82),1.05);
+  // Three new satellite islands, hosting REAL registered citizens that were previously hidden.
+  addAsset(scene,assets,'island_specialist',v(-5.05,0,4.82),1.05);
+  addAsset(scene,assets,'island_specialist',v(4.8,0,-7.70),1.03);
+  addAsset(scene,assets,'island_specialist',v(11.0,0,3.82),1.03);
   for (const [id,name,pos] of [
     ['paradox-hq','paradox_hq',v(0,floor,-3.05)],
     ['research-lab','research_lab',v(-7.45,floor,-3.34)],
@@ -107,6 +111,35 @@ export function buildAssetCampus(scene:THREE.Scene,assets:CampusAssets):CampusEn
     addAsset(g,assets,name,pos,id==='paradox-hq'?1:.91);
     stationGroups.set(id,g);
   }
+  function satellite(id: VisualStationId, canonical: StationId, title:string, x:number,z:number,c:string){
+    const g=new THREE.Group();g.userData.stationId=canonical;g.userData.visualStation=id;scene.add(g);
+    // Floating readable zone sign (the canonical station inspector still opens).
+    const canvas=document.createElement('canvas');canvas.width=512;canvas.height=110;
+    const ctx=canvas.getContext('2d')!;ctx.fillStyle=c;ctx.fillRect(0,0,512,110);ctx.strokeStyle='#121620';ctx.lineWidth=10;ctx.strokeRect(6,6,500,98);
+    ctx.fillStyle='#121620';ctx.font='bold 38px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(title,256,55);
+    const tex=new THREE.CanvasTexture(canvas);tex.colorSpace=THREE.SRGBColorSpace;
+    const board=new THREE.Mesh(new THREE.PlaneGeometry(2.65,.56),new THREE.MeshBasicMaterial({map:tex,side:THREE.DoubleSide}));
+    board.position.set(x,1.75,z);g.add(board);
+    const stand=new THREE.Mesh(new THREE.BoxGeometry(.11,1.5,.11),new THREE.MeshStandardMaterial({color:'#3B475A'}));
+    stand.position.set(x, .78,z-.09);g.add(stand);
+    stationGroups.set(id,g);return g;
+  }
+  const build=satellite('build-island','analytics-center','BUILD STUDIO',-5.05,3.42,'#7BFFB1');
+  // Use the supplied studio GLB; the rear sign above is not needed when the GLB is loaded.
+  if(assets.has('optional_build_studio')){
+    build.children.forEach(o=>o.visible=false);
+    addAsset(build,assets,'optional_build_studio',v(-5.05,floor,3.62),.91);
+  }else addAsset(build,assets,'workstation',v(-5.05,floor,3.62),1.05);
+  const strategy=satellite('strategy-island','research-lab','STRATEGY PLAZA',4.8,-9.00,'#B7ACFF');
+  addAsset(strategy,assets,'collaboration_table',v(4.8,floor,-8.20),.78);
+  addAsset(strategy,assets,'chair',v(3.65,floor,-8.21),.8,Math.PI/2);
+  addAsset(strategy,assets,'chair',v(5.95,floor,-8.21),.8,-Math.PI/2);
+  const audit=satellite('audit-island','security-lab','AUDIT OUTPOST',11.0,2.52,'#FF77BD');
+  addAsset(audit,assets,'workstation',v(10.72,floor,2.85),.88);
+  // An open marked quarantine bay, with real quarantine state still enforced server-side.
+  const zone=new THREE.Mesh(new THREE.RingGeometry(.71,.79,4),new THREE.MeshBasicMaterial({color:'#FF4D6D',side:THREE.DoubleSide}));
+  zone.rotation.x=-Math.PI/2;zone.rotation.z=Math.PI/4;zone.position.set(11.95,.061,4.75);audit.add(zone);
+
   function bridge(a:THREE.Vector3,b:THREE.Vector3){
     const d=b.clone().sub(a);
     const obj=addAsset(scene,assets,'bridge',a.clone().add(b).multiplyScalar(.5),.93,Math.atan2(d.x,d.z));
@@ -115,6 +148,9 @@ export function buildAssetCampus(scene:THREE.Scene,assets:CampusAssets):CampusEn
   bridge(v(-5.0,.04,-1.80),v(-3.23,.04,-1.0));
   bridge(v(3.23,.04,-1.0),v(5.0,.04,-1.8));
   bridge(v(2.05,.04,1.78),v(3.70,.04,2.68));
+  bridge(v(-2.05,.04,1.78),v(-3.70,.04,2.68));
+  bridge(v(2.64,.04,-3.82),v(3.52,.04,-5.49));
+  bridge(v(7.54,.04,4.15),v(8.55,.04,4.15));
   for (const [name,pos,scale] of [
     ['oak_tree',v(-9.25,floor,-3.83),.72],
     ['sakura_tree',v(9.25,floor,-3.83),.72],
@@ -129,10 +165,21 @@ export function buildAssetCampus(scene:THREE.Scene,assets:CampusAssets):CampusEn
     ['flower_patch',v(7.16,floor,6.0),.65],
     ['waterfall',v(-2.3,0,1.82),1],
     ['collaboration_table',v(0,floor,-1.52),.88],
+    ['oak_tree',v(-6.94,floor,3.42),.65],
+    ['sakura_tree',v(-6.80,floor,6.16),.64],
+    ['flower_patch',v(-6.90,floor,5.90),.72],
+    ['lantern',v(-3.18,floor,6.0),.68],
+    ['sakura_tree',v(2.87,floor,-9.10),.63],
+    ['oak_tree',v(6.68,floor,-9.09),.64],
+    ['flower_patch',v(6.68,floor,-6.34),.7],
+    ['lantern',v(6.74,floor,-6.81),.72],
+    ['oak_tree',v(12.83,floor,2.22),.61],
+    ['flower_patch',v(9.20,floor,5.52),.7],
+    ['lantern',v(9.30,floor,3.1),.65],
   ] as const) addAsset(scene,assets,name,pos,scale);
-  for(const id of Object.keys(ISLAND_COORDS) as StationId[]){
+  for(const id of Object.keys(VISUAL_ISLAND_COORDS) as VisualStationId[]){
     const color=id==='paradox-hq'?'#F7E51C':'#00E5F0';
-    const p=ISLAND_COORDS[id].portalPos.clone().add(v(0,.04,0));
+    const p=VISUAL_ISLAND_COORDS[id].portalPos.clone().add(v(0,.04,0));
     addAsset(scene,assets,id==='paradox-hq'?'portal_gold':'portal_cyan',p,.89);
     // GLB portal is the physical art asset. Existing animation targets remain
     // intentionally separate overlays, so a real SSE flash still drives them.
@@ -160,6 +207,7 @@ const byId:Record<string,AssetName> = {
   'agent-paradox':'paradox','agent-atlas-research':'atlas_research',
   'agent-quanta-calc':'quanta_calc','agent-sentinel-verify':'sentinel_verify',
   'agent-lyra-arch':'optional_lyra','agent-nova-scout':'optional_orion',
+  'agent-forge-core':'forge_core','agent-ledger-prime':'ledger_prime','agent-aegis-audit':'aegis_audit',
 };
 function wrapperForEye(parent:THREE.Object3D,eye:THREE.Object3D|undefined) {
   const w=new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshBasicMaterial({visible:false}));

@@ -21,6 +21,9 @@ import {
   getIdleOrQuarantinePosition,
   HQ_COLLAB_CENTER,
   ISLAND_COORDS,
+  VISUAL_ISLAND_COORDS,
+  visualStationFor,
+  type VisualStationId,
 } from './voxel/VoxelCampusBuilder';
 
 interface Props {
@@ -39,10 +42,10 @@ interface StationMeta {
 }
 
 interface AgentMotionState {
-  lastStation: StationId;
+  lastStation: VisualStationId;
   phase: 'idle' | 'walk-to-portal' | 'portal-flash' | 'walk-to-target';
-  fromStation: StationId;
-  toStation: StationId;
+  fromStation: VisualStationId;
+  toStation: VisualStationId;
   originPortal: THREE.Vector3;
   destPortal: THREE.Vector3;
   pauseUntil: number;
@@ -58,7 +61,7 @@ const STATIONS: StationMeta[] = [
 // More elevated, diagonal isometric view, rather than the flat frontal view.
 const ISO_DIRECTION = new THREE.Vector3(5.5, 25.0, 30.0).normalize();
 
-function collectCampusPoints(scene: THREE.Scene): THREE.Vector3[] {
+function collectCampusPoints(scene: THREE.Scene, expanded=false): THREE.Vector3[] {
   scene.updateMatrixWorld(true);
   const points: THREE.Vector3[] = [];
   scene.traverse(obj => {
@@ -73,7 +76,7 @@ function collectCampusPoints(scene: THREE.Scene): THREE.Vector3[] {
           points.push(new THREE.Vector3(x,y,z).applyMatrix4(obj.matrixWorld));
   });
   // Reserve room for the four standing full-body avatars, even during initial loading.
-  for (const station of Object.values(ISLAND_COORDS)) {
+  for (const station of Object.values(expanded ? VISUAL_ISLAND_COORDS : ISLAND_COORDS)) {
     for (const dx of [-.64,.64])
       for (const dz of [-.5,.5])
         for (const dy of [0,2.55])
@@ -131,8 +134,13 @@ export const VoxelCampusScene: React.FC<Props> = ({
   const [force2d, setForce2d] = useState(false);
   const [hoveredName, setHoveredName] = useState<string | null>(null);
 
-  // V1 Scope: Keep the archipelago uncluttered — Paradox + 3 active specialists + any quarantined threat.
+  // Expanded campus: every genuine registered agent appears; synthetic probes only during their scenario.
+  const expanded = Boolean(assets);
   const campusAgents = useMemo(() => {
+    if(expanded){
+      const selected=new Set(activeTask?.selectedAgentIds||[]);
+      return agents.filter(a=>!a.isSyntheticAdversary || a.isQuarantined || selected.has(a.id) && activeTask?.status==='running' || a.currentStation==='paradox-hq');
+    }
     const keepIds = new Set<string>(['agent-paradox']);
     const selectedIds = activeTask?.selectedAgentIds || [];
     if (selectedIds.length > 0) {
@@ -146,7 +154,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
       if (a.isQuarantined) keepIds.add(a.id);
     }
     return agents.filter((a) => keepIds.has(a.id));
-  }, [agents, activeTask]);
+  }, [agents, activeTask, expanded]);
 
   const campusAgentsRef = useRef(campusAgents);
   campusAgentsRef.current = campusAgents;
@@ -165,7 +173,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
   onSelectAgentRef.current = onSelectAgent;
   const onSelectStationRef = useRef(onSelectStation);
   onSelectStationRef.current = onSelectStation;
-  const portalFlashUntilRef = useRef<Map<StationId, number>>(new Map());
+  const portalFlashUntilRef = useRef<Map<VisualStationId, number>>(new Map());
 
   useEffect(() => {
     if (teleportFlashStation) {
@@ -239,7 +247,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
     scene.add(hemi, dir, new THREE.AmbientLight('#FFFFFF', .24));
 
     const env = assets ? buildAssetCampus(scene,assets) : buildCampusEnvironment(scene);
-    const points = collectCampusPoints(scene);
+    const points = collectCampusPoints(scene,expanded);
     pointsRef.current = points;
     controls.target.copy(fitCampus(camera,points,width,height));
     controls.update();
@@ -253,6 +261,15 @@ export const VoxelCampusScene: React.FC<Props> = ({
       for (const [id, rig] of rigs.entries()) {
         if (!activeIds.has(id)) {
           scene.remove(rig.root);
+          const disposed = new Set<THREE.Material>();
+          rig.root.traverse(obj=>{
+            if(!(obj instanceof THREE.Mesh))return;
+            obj.geometry.dispose();
+            for(const m of Array.isArray(obj.material)?obj.material:[obj.material]){
+              if(disposed.has(m))continue;
+              disposed.add(m);m.dispose();
+            }
+          });
           rigs.delete(id);
           motions.delete(id);
         }
@@ -260,7 +277,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
 
       for (const ag of currentList) {
         let rig = rigs.get(ag.id);
-        const targetStation = ag.isQuarantined ? 'security-lab' : ag.currentStation;
+        const targetStation = visualStationFor(ag,ag.isQuarantined?'security-lab':ag.currentStation,expanded);
 
         if (!rig) {
           rig = (assets && buildAssetCharacter(ag,assets)) || buildCharacterRig(ag);
@@ -268,10 +285,10 @@ export const VoxelCampusScene: React.FC<Props> = ({
           const initPos =
             targetStation === 'paradox-hq' && ag.id !== 'agent-paradox'
               ? getHqCollabSlot(ag, currentList)
-              : getIdleOrQuarantinePosition(ag, currentList);
+              : getIdleOrQuarantinePosition(ag, currentList, expanded);
           rig.root.position.copy(initPos);
           rig.root.position.y += .055;
-          rig.root.rotation.y = ISLAND_COORDS[targetStation].facingAngle;
+          rig.root.rotation.y = VISUAL_ISLAND_COORDS[targetStation].facingAngle;
           rigs.set(ag.id, rig);
           scene.add(rig.root);
           motions.set(ag.id, {
@@ -279,8 +296,8 @@ export const VoxelCampusScene: React.FC<Props> = ({
             phase: 'idle',
             fromStation: targetStation,
             toStation: targetStation,
-            originPortal: ISLAND_COORDS[targetStation].portalPos.clone(),
-            destPortal: ISLAND_COORDS[targetStation].portalPos.clone(),
+            originPortal: VISUAL_ISLAND_COORDS[targetStation].portalPos.clone(),
+            destPortal: VISUAL_ISLAND_COORDS[targetStation].portalPos.clone(),
             pauseUntil: 0,
           });
         }
@@ -292,8 +309,8 @@ export const VoxelCampusScene: React.FC<Props> = ({
           motion.fromStation = fromSt;
           motion.toStation = targetStation;
           motion.lastStation = targetStation;
-          motion.originPortal = ISLAND_COORDS[fromSt].portalPos.clone().add(new THREE.Vector3(0,.12,0));
-          motion.destPortal = ISLAND_COORDS[targetStation].portalPos.clone().add(new THREE.Vector3(0,.12,0));
+          motion.originPortal = VISUAL_ISLAND_COORDS[fromSt].portalPos.clone().add(new THREE.Vector3(0,.12,0));
+          motion.destPortal = VISUAL_ISLAND_COORDS[targetStation].portalPos.clone().add(new THREE.Vector3(0,.12,0));
           motion.phase = reducedMotionRef.current ? 'walk-to-target' : 'walk-to-portal';
           portalFlashUntilRef.current.set(fromSt, Date.now() + 1400);
         } else if (motion.lastStation !== targetStation) {
@@ -432,7 +449,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
         const destTarget =
           !ag.isQuarantined && ag.id !== 'agent-paradox' && ag.currentStation === 'paradox-hq'
             ? getHqCollabSlot(ag, currentList)
-            : getIdleOrQuarantinePosition(ag, currentList);
+            : getIdleOrQuarantinePosition(ag, currentList, expanded);
 
         destTarget.y += .055;
         if (rm || ag.isQuarantined) {
@@ -487,7 +504,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
             rig.root.rotation.y = Math.max(-0.7, Math.min(0.9, angle));
           }
         } else {
-          rig.root.rotation.y = ISLAND_COORDS[ag.homeStation].facingAngle;
+          rig.root.rotation.y = VISUAL_ISLAND_COORDS[visualStationFor(ag,ag.homeStation,expanded)].facingAngle;
         }
 
         // Quarantine visual feedback
@@ -658,6 +675,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
           <span className="text-[#F5FF00]">
             {activeTask ? `PHASE: ${activeTask.missionPhase.toUpperCase()}` : 'CAMPUS_IDLE'}
           </span>
+          {expanded && <span className="bg-[#7BFFB1] px-2 py-0.5 text-[10px] text-[#0A0A0A]">{campusAgents.filter(a=>!a.isSyntheticAdversary).length} AGENTS · 7 ISLANDS</span>}
           {hoveredName && (
             <span className="border border-[#00E5F0] bg-[#14161D] px-2 py-0.5 text-[10px] text-[#00E5F0]">
               {hoveredName}

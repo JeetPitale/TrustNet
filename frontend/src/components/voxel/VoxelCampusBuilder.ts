@@ -8,11 +8,13 @@ export interface PortalSparkle {
   phase: number;
 }
 
+export type VisualStationId = StationId | 'strategy-island' | 'build-island' | 'audit-island';
+
 export interface CampusEnvironment {
-  stationGroups: Map<StationId, THREE.Group>;
-  portalBeams: Map<StationId, THREE.Mesh>;
-  portalRings: Map<StationId, THREE.Mesh>;
-  portalHoverRings: Map<StationId, THREE.Mesh>;
+  stationGroups: Map<VisualStationId, THREE.Group>;
+  portalBeams: Map<VisualStationId, THREE.Mesh>;
+  portalRings: Map<VisualStationId, THREE.Mesh>;
+  portalHoverRings: Map<VisualStationId, THREE.Mesh>;
   portalSparkles: PortalSparkle[];
   hqCollabRing: THREE.Mesh | null;
 }
@@ -53,6 +55,24 @@ export const ISLAND_COORDS: Record<StationId, {
   },
 };
 
+// Visual satellite locations do not change backend station IDs or access control.
+export const VISUAL_ISLAND_COORDS: Record<VisualStationId, (typeof ISLAND_COORDS)[StationId]> = {
+  ...ISLAND_COORDS,
+  'strategy-island': {surfaceY:0,portalPos:new THREE.Vector3(3.2,0,-6.18),idlePos:new THREE.Vector3(4.08,0,-6.80),facingAngle:.22},
+  'build-island': {surfaceY:0,portalPos:new THREE.Vector3(-3.45,0,5.10),idlePos:new THREE.Vector3(-5.20,0,5.70),facingAngle:.22},
+  'audit-island': {surfaceY:0,portalPos:new THREE.Vector3(9.53,0,4.70),idlePos:new THREE.Vector3(10.95,0,4.92),facingAngle:.22},
+};
+
+export function visualStationFor(agent: AgentDNA, station: StationId, expanded=false): VisualStationId {
+  if(!expanded)return station;
+  if(agent.isQuarantined)return 'audit-island';
+  if(station!==agent.homeStation)return station;
+  if(agent.id==='agent-nova-scout'||agent.id==='agent-lyra-arch')return 'strategy-island';
+  if(agent.id==='agent-forge-core')return 'build-island';
+  if(agent.id==='agent-aegis-audit')return 'audit-island';
+  return station;
+}
+
 export const HQ_COLLAB_CENTER = new THREE.Vector3(0, 0, -1.55);
 export const PARADOX_ANALYZING_POS = new THREE.Vector3(0.3, 0, -2.55);
 
@@ -68,16 +88,27 @@ export function getHqCollabSlot(agent: AgentDNA, allAgents: AgentDNA[]): THREE.V
   return slots[idx % slots.length].clone();
 }
 
-export function getIdleOrQuarantinePosition(agent: AgentDNA, allAgents: AgentDNA[]): THREE.Vector3 {
+export function getIdleOrQuarantinePosition(agent: AgentDNA, allAgents: AgentDNA[], expanded=false): THREE.Vector3 {
   if (agent.isQuarantined) {
     const quarantined = allAgents.filter(a => a.isQuarantined);
     const idx = Math.max(0, quarantined.findIndex(a => a.id === agent.id));
     // Dedicated containment pad near the right edge of Security Island.
-    return new THREE.Vector3(6.75 + (idx % 2) * 0.75, 0, 5.6 - Math.floor(idx / 2) * 0.75);
+    return expanded
+      ? new THREE.Vector3(11.90 + (idx % 2) * .65, 0, 4.77 - Math.floor(idx / 2) * .9)
+      : new THREE.Vector3(6.75 + (idx % 2) * 0.75, 0, 5.6 - Math.floor(idx / 2) * 0.75);
   }
   if (agent.id === 'agent-paradox' && agent.workflowState === 'analyzing')
     return PARADOX_ANALYZING_POS.clone();
-  return ISLAND_COORDS[agent.homeStation].idlePos.clone();
+  if(expanded){
+    // Separate, non-overlapping standing locations for every existing citizen.
+    if(agent.id==='agent-lyra-arch')return new THREE.Vector3(5.52,0,-6.80);
+    if(agent.id==='agent-ledger-prime')return new THREE.Vector3(8.50,0,-.81);
+    return VISUAL_ISLAND_COORDS[visualStationFor(agent,agent.homeStation,true)].idlePos.clone();
+  }
+  // Fallback view can still show selected replacement agents without stacking them.
+  const peers = allAgents.filter(a=>!a.isQuarantined&&a.homeStation===agent.homeStation&&a.currentStation===a.homeStation).map(a=>a.id).sort();
+  const idx=Math.max(0,peers.indexOf(agent.id));
+  return ISLAND_COORDS[agent.homeStation].idlePos.clone().add(new THREE.Vector3((idx%2)*.92,0,-Math.floor(idx/2)*.75));
 }
 
 function createSignTexture(
@@ -233,10 +264,10 @@ function addBlock(
 
 /** Four truly separate terrain meshes, with visible gaps and individual stations. */
 export function buildCampusEnvironment(scene: THREE.Scene): CampusEnvironment {
-  const stationGroups = new Map<StationId, THREE.Group>();
-  const portalBeams = new Map<StationId, THREE.Mesh>();
-  const portalRings = new Map<StationId, THREE.Mesh>();
-  const portalHoverRings = new Map<StationId, THREE.Mesh>();
+  const stationGroups = new Map<VisualStationId, THREE.Group>();
+  const portalBeams = new Map<VisualStationId, THREE.Mesh>();
+  const portalRings = new Map<VisualStationId, THREE.Mesh>();
+  const portalHoverRings = new Map<VisualStationId, THREE.Mesh>();
   const portalSparkles: PortalSparkle[] = [];
   const mats = new Map<string, THREE.MeshStandardMaterial>();
   const mat = (c: string) => {
