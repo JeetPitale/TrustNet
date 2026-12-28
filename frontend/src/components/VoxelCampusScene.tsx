@@ -678,7 +678,12 @@ export const VoxelCampusScene: React.FC<Props> = ({
             THE AGENT ARCHIPELAGO
           </span>
           <span className="text-[#F5FF00]">
-            {activeTask ? `PHASE: ${activeTask.missionPhase.toUpperCase()}` : 'CAMPUS_IDLE'}
+            {activeTask
+              ? `PHASE: ${(['paused', 'stopped', 'failed'].includes(activeTask.status)
+                  ? activeTask.status
+                  : activeTask.missionPhase
+                ).toUpperCase()}`
+              : 'CAMPUS_IDLE'}
           </span>
           {expanded && <span className="bg-[#7BFFB1] px-2 py-0.5 text-[10px] text-[#0A0A0A]">{campusAgents.filter(a=>!a.isSyntheticAdversary).length} AGENTS · 7 ISLANDS</span>}
           {hoveredName && (
