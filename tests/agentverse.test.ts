@@ -17,17 +17,17 @@ describe('TrustNet Agentverse Classes, Ranks, Achievements & Security Separation
 
   before(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trustnet-verse-'));
-    resetDbConnection(path.join(tmpDir, 'agentverse.db'));
+    await resetDbConnection(path.join(tmpDir, 'agentverse.db'));
     await seedDatabaseIfEmpty();
   });
 
-  after(() => {
-    closeDb();
+  after(async () => {
+    await closeDb();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('populates all 5 Agentverse classes with verified baseline XP and achievements', () => {
-    const agents = listAgents({ includeAdversaries: true });
+  it('populates all 5 Agentverse classes with verified baseline XP and achievements', async () => {
+    const agents = await listAgents({ includeAdversaries: true });
     assert.equal(agents.length, 11);
     assert.ok(agents.some((a) => a.id === 'agent-paradox' && a.homeStation === 'paradox-hq'));
 
@@ -37,21 +37,21 @@ describe('TrustNet Agentverse Classes, Ranks, Achievements & Security Separation
       ['Analyst', 'Architect', 'Engineer', 'Guardian', 'Scout'],
     );
 
-    const novaPassport = getTrustPassport('agent-nova-scout')!;
+    const novaPassport = (await getTrustPassport('agent-nova-scout'))!;
     assert.ok(novaPassport.agent.xp > 0);
     assert.ok(novaPassport.achievements.some((a) => a.badgeKey === 'first_mission_completed'));
     assert.ok(novaPassport.achievements.some((a) => a.badgeKey === 'reliable_teammate'));
 
-    const sentinelPassport = getTrustPassport('agent-sentinel-verify')!;
+    const sentinelPassport = (await getTrustPassport('agent-sentinel-verify'))!;
     assert.ok(
       sentinelPassport.achievements.some((a) => a.badgeKey === 'security_sentinel'),
       'Guardian Sentinel-Verify should unlock Security Sentinel from independent certifications',
     );
   });
 
-  it('rejects XP award without a verified work receipt and never lets Legend rank bypass permissions', () => {
-    assert.throws(() => {
-      awardVerifiedXp({
+  it('rejects XP award without a verified work receipt and never lets Legend rank bypass permissions', async () => {
+    await assert.rejects(async () => {
+      await awardVerifiedXp({
         agentId: 'agent-nova-scout',
         taskId: 'task-fake',
         receiptId: 'rcp-does-not-exist',
@@ -61,13 +61,13 @@ describe('TrustNet Agentverse Classes, Ranks, Achievements & Security Separation
     }, /Cannot award XP without a verified passed work receipt/);
 
     // Even if Nova-Scout reaches Legend rank (>= 900 XP), it still cannot certify validation without scope
-    const db = getDb();
-    db.prepare(`UPDATE agents SET xp = 950, rank = 'Legend' WHERE id = 'agent-nova-scout'`).run();
-    const legendScout = getAgentById('agent-nova-scout')!;
+    const db = await getDb();
+    await db.run(`UPDATE agents SET xp = 950, rank = 'Legend' WHERE id = 'agent-nova-scout'`);
+    const legendScout = (await getAgentById('agent-nova-scout'))!;
     assert.equal(legendScout.rank, 'Legend');
     assert.equal(computeRankForXp(950), 'Legend');
 
-    const authCheck = authorizeAgentAction({
+    const authCheck = await authorizeAgentAction({
       claimedAgentId: 'agent-nova-scout',
       requiredPermission: 'validation:certify',
     });
@@ -80,7 +80,7 @@ describe('TrustNet Agentverse Classes, Ranks, Achievements & Security Separation
     assert.equal(res.attackSucceeded, false);
     assert.ok(res.replacementAgent, 'Expected backup Analyst to take over');
 
-    const replacementPassport = getTrustPassport(res.replacementAgent!.id)!;
+    const replacementPassport = (await getTrustPassport(res.replacementAgent!.id))!;
     assert.ok(
       replacementPassport.achievements.some((a) => a.badgeKey === 'resilient_squad'),
       'Replacement agent should unlock Resilient Squad backed by verified recovery receipt',
@@ -90,13 +90,13 @@ describe('TrustNet Agentverse Classes, Ranks, Achievements & Security Separation
     );
 
     // Ensure faulty agent Mirage-Spec gained 0 XP and unlocked 0 achievements
-    const miragePassport = getTrustPassport('agent-mirage-spec')!;
+    const miragePassport = (await getTrustPassport('agent-mirage-spec'))!;
     assert.equal(miragePassport.agent.xp, 0);
     assert.equal(miragePassport.achievements.length, 0);
   });
 
   it('executes Architect + Engineer + Guardian quest pipeline with class-matched squad', async () => {
-    const launch = createAndLaunchTask({
+    const launch = await createAndLaunchTask({
       title: 'Agentverse Critical SecOps Blueprint',
       objective:
         'Deploy OIDC, SBOM scanning, PII redaction, and SIEM audit vault under $8,500 budget.',
@@ -117,7 +117,7 @@ describe('TrustNet Agentverse Classes, Ranks, Achievements & Security Separation
     });
     await launch.promise;
 
-    const detail = getTaskById(launch.task.id)!;
+    const detail = (await getTaskById(launch.task.id))!;
     assert.equal(detail.task.status, 'completed');
     assert.equal(detail.task.difficulty, 'Critical');
     assert.equal(detail.subtasks[0].assignedAgentId, 'agent-lyra-arch');

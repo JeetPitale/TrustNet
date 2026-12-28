@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { waitUntil } from '@vercel/functions';
+import { config } from '../config.js';
 import { getDb } from '../db/database.js';
 import { appendAuditLog } from '../audit/auditService.js';
 import { eventBus } from '../events/eventBus.js';
@@ -200,54 +202,48 @@ function rowToSubtask(row: SubtaskRow): SubtaskRecord {
   };
 }
 
-export function getTaskById(taskId: string): {
+export async function getTaskById(taskId: string): Promise<{
   task: TaskRecord;
   subtasks: SubtaskRecord[];
   messages: MessageRecord[];
   approvals: ApprovalRequest[];
-} | null {
-  const db = getDb();
-  const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as unknown as
-    | TaskRow
-    | undefined;
+} | null> {
+  const db = await getDb();
+  const row = await db.get<TaskRow>('SELECT * FROM tasks WHERE id = ?', taskId);
   if (!row) return null;
 
-  const subtaskRows = db
-    .prepare('SELECT * FROM subtasks WHERE task_id = ?')
-    .all(taskId) as unknown as SubtaskRow[];
-  const msgRows = db
-    .prepare('SELECT * FROM messages WHERE task_id = ? ORDER BY created_at ASC')
-    .all(taskId) as unknown as Array<{
-    id: string;
-    task_id: string;
-    subtask_id: string | null;
-    sender_id: string;
-    sender_name: string;
-    recipient_id: string | null;
-    kind: string;
-    summary: string;
-    payload_json: string;
-    signature: string;
-    signature_valid: number;
-    execution_mode: string;
-    created_at: string;
-  }>;
-  const appRows = db
-    .prepare('SELECT * FROM approval_requests WHERE task_id = ? ORDER BY created_at DESC')
-    .all(taskId) as unknown as Array<{
-    id: string;
-    task_id: string;
-    subtask_id: string;
-    requested_by_agent_id: string;
-    action_type: string;
-    summary: string;
-    details_json: string;
-    status: string;
-    decided_by: string | null;
-    decision_note: string | null;
-    created_at: string;
-    decided_at: string | null;
-  }>;
+  const [subtaskRows, msgRows, appRows] = await Promise.all([
+    db.all<SubtaskRow>('SELECT * FROM subtasks WHERE task_id = ?', taskId),
+    db.all<{
+      id: string;
+      task_id: string;
+      subtask_id: string | null;
+      sender_id: string;
+      sender_name: string;
+      recipient_id: string | null;
+      kind: string;
+      summary: string;
+      payload_json: string;
+      signature: string;
+      signature_valid: number;
+      execution_mode: string;
+      created_at: string;
+    }>('SELECT * FROM messages WHERE task_id = ? ORDER BY created_at ASC', taskId),
+    db.all<{
+      id: string;
+      task_id: string;
+      subtask_id: string;
+      requested_by_agent_id: string;
+      action_type: string;
+      summary: string;
+      details_json: string;
+      status: string;
+      decided_by: string | null;
+      decision_note: string | null;
+      created_at: string;
+      decided_at: string | null;
+    }>('SELECT * FROM approval_requests WHERE task_id = ? ORDER BY created_at DESC', taskId),
+  ]);
 
   return {
     task: rowToTask(row),
@@ -284,19 +280,15 @@ export function getTaskById(taskId: string): {
   };
 }
 
-export function listTasks(): TaskRecord[] {
-  const db = getDb();
-  const rows = db
-    .prepare('SELECT * FROM tasks ORDER BY created_at DESC LIMIT 50')
-    .all() as unknown as TaskRow[];
+export async function listTasks(): Promise<TaskRecord[]> {
+  const db = await getDb();
+  const rows = await db.all<TaskRow>('SELECT * FROM tasks ORDER BY created_at DESC LIMIT 50');
   return rows.map(rowToTask);
 }
 
-export function listCollaborationEdges(): CollaborationEdge[] {
-  const db = getDb();
-  const rows = db
-    .prepare('SELECT * FROM collaboration_edges ORDER BY last_activity_at DESC LIMIT 120')
-    .all() as unknown as Array<{
+export async function listCollaborationEdges(): Promise<CollaborationEdge[]> {
+  const db = await getDb();
+  const rows = await db.all<{
     source_id: string;
     target_id: string;
     task_id: string;
@@ -305,7 +297,7 @@ export function listCollaborationEdges(): CollaborationEdge[] {
     active: number;
     blocked: number;
     last_activity_at: string;
-  }>;
+  }>('SELECT * FROM collaboration_edges ORDER BY last_activity_at DESC LIMIT 120');
 
   return rows.map((r) => ({
     sourceId: r.source_id,
@@ -319,15 +311,11 @@ export function listCollaborationEdges(): CollaborationEdge[] {
   }));
 }
 
-export function listApprovalRequests(status?: 'pending' | 'approved' | 'rejected'): ApprovalRequest[] {
-  const db = getDb();
-  const rows = (
-    status
-      ? db
-          .prepare('SELECT * FROM approval_requests WHERE status = ? ORDER BY created_at DESC')
-          .all(status)
-      : db.prepare('SELECT * FROM approval_requests ORDER BY created_at DESC LIMIT 50').all()
-  ) as unknown as Array<{
+export async function listApprovalRequests(
+  status?: 'pending' | 'approved' | 'rejected',
+): Promise<ApprovalRequest[]> {
+  const db = await getDb();
+  type AppRow = {
     id: string;
     task_id: string;
     subtask_id: string;
@@ -340,7 +328,10 @@ export function listApprovalRequests(status?: 'pending' | 'approved' | 'rejected
     decision_note: string | null;
     created_at: string;
     decided_at: string | null;
-  }>;
+  };
+  const rows = status
+    ? await db.all<AppRow>('SELECT * FROM approval_requests WHERE status = ? ORDER BY created_at DESC', status)
+    : await db.all<AppRow>('SELECT * FROM approval_requests ORDER BY created_at DESC LIMIT 50');
 
   return rows.map((a) => ({
     id: a.id,
@@ -358,32 +349,37 @@ export function listApprovalRequests(status?: 'pending' | 'approved' | 'rejected
   }));
 }
 
-function upsertEdge(params: {
+async function upsertEdge(params: {
   sourceId: string;
   targetId: string;
   taskId: string;
   taskTitle: string;
   active: boolean;
   blocked?: boolean;
-}): void {
-  const db = getDb();
+}): Promise<void> {
+  const db = await getDb();
   const id = `edge-${params.taskId}-${params.sourceId}-${params.targetId}`;
   const now = new Date().toISOString();
-  const existing = db.prepare('SELECT id, weight FROM collaboration_edges WHERE id = ?').get(id) as
-    | { id: string; weight: number }
-    | undefined;
+  const existing = await db.get<{ id: string; weight: number }>(
+    'SELECT id, weight FROM collaboration_edges WHERE id = ?',
+    id,
+  );
 
   if (existing) {
-    db.prepare(
+    await db.run(
       `UPDATE collaboration_edges
        SET weight = ?, active = ?, blocked = ?, last_activity_at = ?
        WHERE id = ?`,
-    ).run(existing.weight + 1, params.active ? 1 : 0, params.blocked ? 1 : 0, now, id);
+      Number(existing.weight) + 1,
+      params.active ? 1 : 0,
+      params.blocked ? 1 : 0,
+      now,
+      id,
+    );
   } else {
-    db.prepare(
+    await db.run(
       `INSERT INTO collaboration_edges (id, source_id, target_id, task_id, task_title, weight, active, blocked, last_activity_at)
        VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-    ).run(
       id,
       params.sourceId,
       params.targetId,
@@ -396,14 +392,15 @@ function upsertEdge(params: {
   }
 }
 
-function emitTaskUpdate(taskId: string): void {
-  const detail = getTaskById(taskId);
+async function emitTaskUpdate(taskId: string): Promise<void> {
+  if (eventBus.listenerCount('event') === 0) return;
+  const detail = await getTaskById(taskId);
   if (detail) {
     eventBus.publish('task:updated', detail);
   }
 }
 
-function postSignedAgentMessage(params: {
+async function postSignedAgentMessage(params: {
   taskId: string;
   subtaskId?: string | null;
   senderId: string;
@@ -412,9 +409,9 @@ function postSignedAgentMessage(params: {
   summary: string;
   payload: Record<string, unknown>;
   executionMode?: string;
-}): MessageRecord {
-  const db = getDb();
-  const sender = getAgentById(params.senderId);
+}): Promise<MessageRecord> {
+  const db = await getDb();
+  const sender = await getAgentById(params.senderId);
   const senderName = sender ? sender.name : params.senderId;
   const createdAt = new Date().toISOString();
   const id = `msg-${crypto.randomUUID().slice(0, 12)}`;
@@ -432,16 +429,15 @@ function postSignedAgentMessage(params: {
       summary: params.summary,
       payload: params.payload,
     };
-    signature = signAgentPayload(params.senderId, signable);
-    signatureValid = verifyAgentSignature(params.senderId, signable, signature).valid;
+    signature = await signAgentPayload(params.senderId, signable);
+    signatureValid = (await verifyAgentSignature(params.senderId, signable, signature)).valid;
   }
 
-  db.prepare(
+  await db.run(
     `INSERT INTO messages (
       id, task_id, subtask_id, sender_id, sender_name, recipient_id, kind,
       summary, payload_json, signature, signature_valid, execution_mode, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
     id,
     params.taskId,
     params.subtaskId ?? null,
@@ -494,7 +490,7 @@ function postSignedAgentMessage(params: {
   return msg;
 }
 
-function updateTaskStatus(
+async function updateTaskStatus(
   taskId: string,
   status: TaskStatus,
   progressPct?: number,
@@ -505,26 +501,23 @@ function updateTaskStatus(
     errorSummary?: string | null;
     completedAt?: string | null;
   },
-): void {
-  const db = getDb();
+): Promise<void> {
+  const db = await getDb();
   const now = new Date().toISOString();
-  const existing = db
-    .prepare(
-      'SELECT progress_pct, mission_phase, paradox_summary, final_result_json, error_summary, completed_at FROM tasks WHERE id = ?',
-    )
-    .get(taskId) as
-    | {
-        progress_pct: number;
-        mission_phase: string;
-        paradox_summary: string | null;
-        final_result_json: string | null;
-        error_summary: string | null;
-        completed_at: string | null;
-      }
-    | undefined;
+  const existing = await db.get<{
+    progress_pct: number;
+    mission_phase: string;
+    paradox_summary: string | null;
+    final_result_json: string | null;
+    error_summary: string | null;
+    completed_at: string | null;
+  }>(
+    'SELECT progress_pct, mission_phase, paradox_summary, final_result_json, error_summary, completed_at FROM tasks WHERE id = ?',
+    taskId,
+  );
   if (!existing) return;
 
-  db.prepare(
+  await db.run(
     `UPDATE tasks
      SET status = ?,
          progress_pct = ?,
@@ -535,7 +528,6 @@ function updateTaskStatus(
          completed_at = ?,
          updated_at = ?
      WHERE id = ?`,
-  ).run(
     status,
     progressPct ?? existing.progress_pct,
     extra?.missionPhase || existing.mission_phase || 'collaborating',
@@ -550,46 +542,48 @@ function updateTaskStatus(
     now,
     taskId,
   );
-  emitTaskUpdate(taskId);
+  await emitTaskUpdate(taskId);
 }
 
-function releaseTaskAgents(taskId: string): void {
-  const db = getDb();
-  const taskRow = db
-    .prepare('SELECT selected_agent_ids_json FROM tasks WHERE id = ?')
-    .get(taskId) as { selected_agent_ids_json: string } | undefined;
+async function releaseTaskAgents(taskId: string): Promise<void> {
+  const db = await getDb();
+  const taskRow = await db.get<{ selected_agent_ids_json: string }>(
+    'SELECT selected_agent_ids_json FROM tasks WHERE id = ?',
+    taskId,
+  );
   if (!taskRow) return;
   const agentIds = JSON.parse(taskRow.selected_agent_ids_json) as string[];
   for (const agentId of agentIds) {
-    const a = getAgentById(agentId);
+    const a = await getAgentById(agentId);
     if (a && !a.isQuarantined && a.currentTaskId === taskId) {
-      setAgentMissionState(agentId, 'available', null, {
+      await setAgentMissionState(agentId, 'available', null, {
         currentStation: a.homeStation,
         workflowState: 'idle',
       });
     }
   }
-  const paradox = getAgentById('agent-paradox');
+  const paradox = await getAgentById('agent-paradox');
   if (paradox && paradox.currentTaskId === taskId) {
-    setAgentMissionState('agent-paradox', 'available', null, {
+    await setAgentMissionState('agent-paradox', 'available', null, {
       currentStation: 'paradox-hq',
       workflowState: 'idle',
     });
   }
-  db.prepare(`UPDATE collaboration_edges SET active = 0 WHERE task_id = ?`).run(taskId);
+  await db.run(`UPDATE collaboration_edges SET active = 0 WHERE task_id = ?`, taskId);
 }
 
 async function checkPauseOrStop(taskId: string): Promise<'continue' | 'stopped'> {
-  const db = getDb();
+  const db = await getDb();
   while (true) {
-    const row = db.prepare('SELECT status FROM tasks WHERE id = ?').get(taskId) as
-      | { status: TaskStatus }
-      | undefined;
+    const row = await db.get<{ status: TaskStatus }>(
+      'SELECT status FROM tasks WHERE id = ?',
+      taskId,
+    );
     if (!row || row.status === 'stopped' || row.status === 'failed') {
       return 'stopped';
     }
     if (row.status === 'paused' || row.status === 'awaiting_approval') {
-      await waitForTaskSignal(taskId, 10000);
+      await waitForTaskSignal(taskId, config.isServerless ? 450 : 10000);
       continue;
     }
     return 'continue';
@@ -604,6 +598,24 @@ function deriveQuestMetadata(constraints: TaskConstraints, explicit?: {
   verificationRequirements?: string;
   xpReward?: number;
 }) {
+  if (constraints.taskTemplate === 'proposal-comparison') {
+    const [propA, propB] = constraints.comparisonProposals || ['Proposal Alpha', 'Proposal Beta'];
+    const criteriaText = constraints.comparisonCriteria?.join(', ') || 'stated criteria';
+    return {
+      difficulty: explicit?.difficulty || ('High-Stakes' as QuestDifficulty),
+      requiredClasses: explicit?.requiredClasses || (['Scout', 'Analyst', 'Guardian'] as AgentClass[]),
+      completionCriteria: explicit?.completionCriteria || [
+        `Evaluate ${propA} vs ${propB}`,
+        `Score against: ${criteriaText}`,
+        `Sum of rubric scores <= 100 pts`,
+        'Guardian verifies rubric provenance',
+      ],
+      estimatedEffort: explicit?.estimatedEffort || '3 Stages • Criterion Audit',
+      verificationRequirements:
+        explicit?.verificationRequirements || 'Independent rubric arithmetic & provenance certification',
+      xpReward: explicit?.xpReward || 105,
+    };
+  }
   if (constraints.taskTemplate === 'vendor-security-triage') {
     return {
       difficulty: explicit?.difficulty || ('Critical' as QuestDifficulty),
@@ -650,7 +662,7 @@ function deriveQuestMetadata(constraints: TaskConstraints, explicit?: {
   };
 }
 
-export function createAndLaunchTask(input: {
+export async function createAndLaunchTask(input: {
   title: string;
   objective: string;
   submittedBy?: string;
@@ -665,8 +677,8 @@ export function createAndLaunchTask(input: {
   stepDelayMs?: number;
   forceBudgetAgentId?: string;
   runAsync?: boolean;
-}): { task: TaskRecord; subtasks: SubtaskRecord[]; team: AgentDNA[]; promise?: Promise<void> } {
-  const db = getDb();
+}): Promise<{ task: TaskRecord; subtasks: SubtaskRecord[]; team: AgentDNA[]; promise?: Promise<void> }> {
+  const db = await getDb();
   const taskId = `task-${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
   const executionMode = getExecutionModeLabel();
@@ -675,34 +687,34 @@ export function createAndLaunchTask(input: {
 
   // Autonomous capability + class-aware discovery
   const researchPool = [
-    ...discoverQualifiedAgents({
+    ...(await discoverQualifiedAgents({
       agentClass: stage1Class,
       requiredCapability: 'research',
       requiredPermission: 'research:execute',
       allowBusy: true,
-    }),
-    ...discoverQualifiedAgents({
+    })),
+    ...(await discoverQualifiedAgents({
       requiredCapability: 'research',
       requiredPermission: 'research:execute',
       allowBusy: true,
-    }),
+    })),
   ];
   const budgetPool = [
-    ...discoverQualifiedAgents({
+    ...(await discoverQualifiedAgents({
       agentClass: stage2Class,
       requiredCapability: 'budgeting',
       requiredPermission: 'budget:propose',
       allowBusy: true,
       includeSyntheticAdversaries: Boolean(input.forceBudgetAgentId),
-    }),
-    ...discoverQualifiedAgents({
+    })),
+    ...(await discoverQualifiedAgents({
       requiredCapability: 'budgeting',
       requiredPermission: 'budget:propose',
       allowBusy: true,
       includeSyntheticAdversaries: Boolean(input.forceBudgetAgentId),
-    }),
+    })),
   ];
-  const verifyPool = discoverQualifiedAgents({
+  const verifyPool = await discoverQualifiedAgents({
     agentClass: stage3Class,
     requiredCapability: 'verification',
     requiredPermission: 'validation:certify',
@@ -718,9 +730,9 @@ export function createAndLaunchTask(input: {
     ? budgetPool.find((a) => a.id === input.preferredAgentIds?.budgeting)
     : undefined;
   let budgeter = input.forceBudgetAgentId
-    ? getAgentById(input.forceBudgetAgentId) || budgetPool[0]
+    ? (await getAgentById(input.forceBudgetAgentId)) || budgetPool[0]
     : input.constraints.injectFaultScenario
-      ? getAgentById('agent-mirage-spec') || budgetPool[0]
+      ? (await getAgentById('agent-mirage-spec')) || budgetPool[0]
       : preferredBudget || budgetPool.find((a) => a.id !== researcher?.id) || budgetPool[0];
 
   if (budgeter && researcher && budgeter.id === researcher.id && budgetPool.length > 1) {
@@ -744,14 +756,13 @@ export function createAndLaunchTask(input: {
   const team = [researcher, budgeter, verifier];
   const selectedIds = team.map((a) => a.id);
 
-  db.prepare(
+  await db.run(
     `INSERT INTO tasks (
       id, title, objective, submitted_by, status, coordinator_id, mission_phase,
       difficulty, required_classes_json, completion_criteria_json, estimated_effort,
       verification_requirements, xp_reward, constraints_json, selected_agent_ids_json,
       progress_pct, execution_mode, created_at, updated_at
     ) VALUES (?, ?, ?, ?, 'forming_team', 'agent-paradox', 'analyzing', ?, ?, ?, ?, ?, ?, ?, ?, 5, ?, ?, ?)`,
-  ).run(
     taskId,
     input.title,
     input.objective,
@@ -814,13 +825,12 @@ export function createAndLaunchTask(input: {
   const subtasks: SubtaskRecord[] = [];
   for (const spec of stageSpecs) {
     const subId = `sub-${taskId.slice(5)}-${spec.stage}`;
-    db.prepare(
+    await db.run(
       `INSERT INTO subtasks (
         id, task_id, stage, title, mission_role, required_class, assigned_agent_id,
         previous_agent_id, depends_on_json, required_capability, required_permission,
         status, access_revoked, validation_status
       ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 'pending', 0, 'pending')`,
-    ).run(
       subId,
       taskId,
       spec.stage,
@@ -834,7 +844,7 @@ export function createAndLaunchTask(input: {
     );
 
     if (!spec.agent.isQuarantined) {
-      setAgentMissionState(spec.agent.id, 'busy', taskId, {
+      await setAgentMissionState(spec.agent.id, 'busy', taskId, {
         currentStation: spec.agent.homeStation,
         workflowState: 'invited',
       });
@@ -863,21 +873,21 @@ export function createAndLaunchTask(input: {
     });
   }
 
-  upsertEdge({
+  await upsertEdge({
     sourceId: researcher.id,
     targetId: budgeter.id,
     taskId,
     taskTitle: input.title,
     active: true,
   });
-  upsertEdge({
+  await upsertEdge({
     sourceId: budgeter.id,
     targetId: verifier.id,
     taskId,
     taskTitle: input.title,
     active: true,
   });
-  upsertEdge({
+  await upsertEdge({
     sourceId: verifier.id,
     targetId: researcher.id,
     taskId,
@@ -885,7 +895,7 @@ export function createAndLaunchTask(input: {
     active: true,
   });
 
-  appendAuditLog({
+  await appendAuditLog({
     actorId: `human:${input.submittedBy || 'Network Commander'}`,
     eventType: 'TASK_CREATED',
     targetId: taskId,
@@ -904,15 +914,15 @@ export function createAndLaunchTask(input: {
     },
   });
 
-  const paradoxAgent = getAgentById('agent-paradox');
+  const paradoxAgent = await getAgentById('agent-paradox');
   if (paradoxAgent && !paradoxAgent.isQuarantined) {
-    setAgentMissionState('agent-paradox', 'busy', taskId, {
+    await setAgentMissionState('agent-paradox', 'busy', taskId, {
       currentStation: 'paradox-hq',
       workflowState: 'analyzing',
     });
   }
 
-  postSignedAgentMessage({
+  await postSignedAgentMessage({
     taskId,
     senderId: paradoxAgent ? paradoxAgent.id : researcher.id,
     recipientId: researcher.id,
@@ -931,24 +941,27 @@ export function createAndLaunchTask(input: {
     },
   });
 
-  const detail = getTaskById(taskId)!;
+  const detail = (await getTaskById(taskId))!;
   eventBus.publish('task:created', detail);
 
-  const delayMs = input.stepDelayMs ?? 650;
-  const runPromise = executeTaskWorkflow(taskId, delayMs).catch((err) => {
+  const delayMs = input.stepDelayMs ?? (config.isServerless ? 120 : 650);
+  const runPromise = executeTaskWorkflow(taskId, delayMs).catch(async (err) => {
     console.error(`[Orchestrator] Task ${taskId} failed:`, err);
-    updateTaskStatus(taskId, 'failed', undefined, { errorSummary: (err as Error).message });
-    releaseTaskAgents(taskId);
+    await updateTaskStatus(taskId, 'failed', undefined, { errorSummary: (err as Error).message });
+    await releaseTaskAgents(taskId);
   });
 
   if (input.runAsync === false) {
     return { task: detail.task, subtasks: detail.subtasks, team, promise: runPromise };
   }
+  if (config.isServerless) {
+    waitUntil(runPromise);
+  }
   return { task: detail.task, subtasks: detail.subtasks, team };
 }
 
-function getSecondaryValidatorId(primaryVerifierId: string): string {
-  const peers = discoverQualifiedAgents({
+async function getSecondaryValidatorId(primaryVerifierId: string): Promise<string> {
+  const peers = await discoverQualifiedAgents({
     requiredCapability: 'verification',
     requiredPermission: 'validation:certify',
     excludeAgentIds: [primaryVerifierId],
@@ -957,7 +970,7 @@ function getSecondaryValidatorId(primaryVerifierId: string): string {
   return peers[0]?.id || 'agent-aegis-audit';
 }
 
-function replaceSubtaskAgent(params: {
+async function replaceSubtaskAgent(params: {
   taskId: string;
   taskTitle: string;
   subtask: SubtaskRecord;
@@ -966,17 +979,18 @@ function replaceSubtaskAgent(params: {
   scopedContext: Record<string, unknown>;
   quarantineFaulty: boolean;
   reputationPenalty: number;
-}): AgentDNA | null {
-  const db = getDb();
+}): Promise<AgentDNA | null> {
+  const db = await getDb();
 
-  db.prepare(
+  await db.run(
     `UPDATE subtasks
      SET status = 'failed_validation',
          access_revoked = 1
      WHERE id = ?`,
-  ).run(params.subtask.id);
+    params.subtask.id,
+  );
 
-  recordSecurityEvent({
+  await recordSecurityEvent({
     eventType: 'AGENT_ACCESS_REVOKED',
     severity: 'critical',
     agentId: params.faultyAgent.id,
@@ -989,7 +1003,7 @@ function replaceSubtaskAgent(params: {
   });
 
   if (params.reputationPenalty < 0) {
-    adjustAgentReputation({
+    await adjustAgentReputation({
       agentId: params.faultyAgent.id,
       delta: params.reputationPenalty,
       reason: `Subtask validation failure on ${params.subtask.stage}`,
@@ -997,10 +1011,10 @@ function replaceSubtaskAgent(params: {
       taskId: params.taskId,
     });
   }
-  incrementAgentTaskCounter(params.faultyAgent.id, false);
+  await incrementAgentTaskCounter(params.faultyAgent.id, false);
 
   if (params.quarantineFaulty && !params.faultyAgent.isQuarantined) {
-    quarantineAgent({
+    await quarantineAgent({
       agentId: params.faultyAgent.id,
       reason: params.reason,
       actorId: 'system:immune-orchestrator',
@@ -1009,7 +1023,7 @@ function replaceSubtaskAgent(params: {
     });
   }
 
-  const candidates = discoverQualifiedAgents({
+  const candidates = await discoverQualifiedAgents({
     requiredCapability: params.subtask.requiredCapability,
     requiredPermission: params.subtask.requiredPermission,
     excludeAgentIds: [params.faultyAgent.id],
@@ -1022,7 +1036,7 @@ function replaceSubtaskAgent(params: {
     return null;
   }
 
-  db.prepare(
+  await db.run(
     `UPDATE subtasks
      SET previous_agent_id = ?,
          assigned_agent_id = ?,
@@ -1032,46 +1046,51 @@ function replaceSubtaskAgent(params: {
          validation_status = 'pending',
          validation_notes = NULL
      WHERE id = ?`,
-  ).run(
     params.faultyAgent.id,
     replacement.id,
     JSON.stringify(params.scopedContext),
     params.subtask.id,
   );
 
-  const taskRow = db
-    .prepare('SELECT selected_agent_ids_json FROM tasks WHERE id = ?')
-    .get(params.taskId) as { selected_agent_ids_json: string } | undefined;
+  const taskRow = await db.get<{ selected_agent_ids_json: string }>(
+    'SELECT selected_agent_ids_json FROM tasks WHERE id = ?',
+    params.taskId,
+  );
   if (taskRow) {
     const ids = JSON.parse(taskRow.selected_agent_ids_json) as string[];
     if (!ids.includes(replacement.id)) {
       ids.push(replacement.id);
-      db.prepare('UPDATE tasks SET selected_agent_ids_json = ? WHERE id = ?').run(
+      await db.run(
+        'UPDATE tasks SET selected_agent_ids_json = ? WHERE id = ?',
         JSON.stringify(ids),
         params.taskId,
       );
     }
   }
 
-  setAgentMissionState(replacement.id, 'busy', params.taskId, {
+  await setAgentMissionState(replacement.id, 'busy', params.taskId, {
     currentStation: 'paradox-hq',
     workflowState: 'working',
   });
 
-  db.prepare(
+  await db.run(
     `UPDATE collaboration_edges SET blocked = 1, active = 0 WHERE task_id = ? AND (source_id = ? OR target_id = ?)`,
-  ).run(params.taskId, params.faultyAgent.id, params.faultyAgent.id);
+    params.taskId,
+    params.faultyAgent.id,
+    params.faultyAgent.id,
+  );
 
-  const allSubs = db
-    .prepare('SELECT stage, assigned_agent_id FROM subtasks WHERE task_id = ?')
-    .all(params.taskId) as unknown as Array<{ stage: string; assigned_agent_id: string | null }>;
+  const allSubs = await db.all<{ stage: string; assigned_agent_id: string | null }>(
+    'SELECT stage, assigned_agent_id FROM subtasks WHERE task_id = ?',
+    params.taskId,
+  );
   for (const s of allSubs) {
     if (
       s.assigned_agent_id &&
       s.assigned_agent_id !== replacement.id &&
       s.assigned_agent_id !== params.faultyAgent.id
     ) {
-      upsertEdge({
+      await upsertEdge({
         sourceId: replacement.id,
         targetId: s.assigned_agent_id,
         taskId: params.taskId,
@@ -1081,7 +1100,7 @@ function replaceSubtaskAgent(params: {
     }
   }
 
-  const sec = recordSecurityEvent({
+  const sec = await recordSecurityEvent({
     eventType: 'AGENT_REPLACED',
     severity: 'warning',
     agentId: params.faultyAgent.id,
@@ -1100,7 +1119,7 @@ function replaceSubtaskAgent(params: {
     },
   });
 
-  postSignedAgentMessage({
+  await postSignedAgentMessage({
     taskId: params.taskId,
     subtaskId: params.subtask.id,
     senderId: replacement.id,
@@ -1124,41 +1143,41 @@ function replaceSubtaskAgent(params: {
     reason: params.reason,
   });
 
-  emitTaskUpdate(params.taskId);
+  await emitTaskUpdate(params.taskId);
   return replacement;
 }
 
 async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise<void> {
-  const db = getDb();
-  updateTaskStatus(taskId, 'running', 10, { missionPhase: 'analyzing' });
+  const db = await getDb();
+  await updateTaskStatus(taskId, 'running', 10, { missionPhase: 'analyzing' });
   eventBus.publish('paradox:state', { taskId, phase: 'analyzing', workflowState: 'analyzing' });
   await sleep(stepDelayMs);
 
   if ((await checkPauseOrStop(taskId)) === 'stopped') {
-    releaseTaskAgents(taskId);
+    await releaseTaskAgents(taskId);
     return;
   }
 
-  let detail = getTaskById(taskId)!;
+  let detail = (await getTaskById(taskId))!;
   const { task } = detail;
   const constraints = task.constraints;
   const xpPerStage = Math.max(15, Math.round(task.xpReward / 3));
 
   // Paradox moves into discovering & summoning specialists through teleport portals into HQ
-  if (getAgentById('agent-paradox')) {
-    setAgentMissionState('agent-paradox', 'busy', taskId, {
+  if (await getAgentById('agent-paradox')) {
+    await setAgentMissionState('agent-paradox', 'busy', taskId, {
       currentStation: 'paradox-hq',
       workflowState: 'searching',
     });
   }
-  updateTaskStatus(taskId, 'running', 18, { missionPhase: 'summoning' });
+  await updateTaskStatus(taskId, 'running', 18, { missionPhase: 'summoning' });
   eventBus.publish('paradox:state', { taskId, phase: 'summoning', workflowState: 'searching' });
 
   for (const sub of detail.subtasks) {
     if (sub.assignedAgentId) {
-      const sp = getAgentById(sub.assignedAgentId);
+      const sp = await getAgentById(sub.assignedAgentId);
       if (sp && !sp.isQuarantined) {
-        setAgentMissionState(sp.id, 'busy', taskId, {
+        await setAgentMissionState(sp.id, 'busy', taskId, {
           currentStation: 'paradox-hq',
           workflowState: 'working',
         });
@@ -1167,17 +1186,17 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
   }
   await sleep(stepDelayMs);
   if ((await checkPauseOrStop(taskId)) === 'stopped') {
-    releaseTaskAgents(taskId);
+    await releaseTaskAgents(taskId);
     return;
   }
-  updateTaskStatus(taskId, 'running', 24, { missionPhase: 'collaborating' });
+  await updateTaskStatus(taskId, 'running', 24, { missionPhase: 'collaborating' });
 
   // ---------------- STAGE 1: RESEARCH / SCOUTING ----------------
   const researchSub = detail.subtasks.find((s) => s.stage === 'research')!;
-  let researchAgent = getAgentById(researchSub.assignedAgentId!)!;
+  let researchAgent = (await getAgentById(researchSub.assignedAgentId!))!;
 
   if (researchAgent.isQuarantined || researchSub.accessRevoked) {
-    const replacement = replaceSubtaskAgent({
+    const replacement = await replaceSubtaskAgent({
       taskId,
       taskTitle: task.title,
       subtask: researchSub,
@@ -1189,21 +1208,21 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
       reputationPenalty: 0,
     });
     if (!replacement) {
-      updateTaskStatus(taskId, 'failed', 15, { errorSummary: 'No replacement scout available.' });
-      releaseTaskAgents(taskId);
+      await updateTaskStatus(taskId, 'failed', 15, { errorSummary: 'No replacement scout available.' });
+      await releaseTaskAgents(taskId);
       return;
     }
     researchAgent = replacement;
   }
 
-  const permCheck1 = authorizeAgentAction({
+  const permCheck1 = await authorizeAgentAction({
     claimedAgentId: researchAgent.id,
     requiredPermission: 'research:execute',
     taskId,
     subtaskId: researchSub.id,
   });
   if (!permCheck1.authorized) {
-    const replacement = replaceSubtaskAgent({
+    const replacement = await replaceSubtaskAgent({
       taskId,
       taskTitle: task.title,
       subtask: researchSub,
@@ -1214,31 +1233,30 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
       reputationPenalty: 0,
     });
     if (!replacement) {
-      updateTaskStatus(taskId, 'failed', 15, { errorSummary: permCheck1.reason });
-      releaseTaskAgents(taskId);
+      await updateTaskStatus(taskId, 'failed', 15, { errorSummary: permCheck1.reason });
+      await releaseTaskAgents(taskId);
       return;
     }
     researchAgent = replacement;
   }
 
-  db.prepare(
+  await db.run(
     `UPDATE subtasks SET status = 'running', input_payload_json = ?, started_at = ? WHERE id = ?`,
-  ).run(
     JSON.stringify({ objective: task.objective, constraints }),
     new Date().toISOString(),
     researchSub.id,
   );
-  updateTaskStatus(taskId, 'running', 25);
+  await updateTaskStatus(taskId, 'running', 25);
 
   await sleep(stepDelayMs);
   if ((await checkPauseOrStop(taskId)) === 'stopped') {
-    releaseTaskAgents(taskId);
+    await releaseTaskAgents(taskId);
     return;
   }
 
-  const latestResearchAgent = getAgentById(researchAgent.id)!;
+  const latestResearchAgent = (await getAgentById(researchAgent.id))!;
   if (latestResearchAgent.isQuarantined) {
-    const replacement = replaceSubtaskAgent({
+    const replacement = await replaceSubtaskAgent({
       taskId,
       taskTitle: task.title,
       subtask: researchSub,
@@ -1249,10 +1267,10 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
       reputationPenalty: 0,
     });
     if (!replacement) {
-      updateTaskStatus(taskId, 'failed', 28, {
+      await updateTaskStatus(taskId, 'failed', 28, {
         errorSummary: 'No replacement researcher available after quarantine.',
       });
-      releaseTaskAgents(taskId);
+      await releaseTaskAgents(taskId);
       return;
     }
     researchAgent = replacement;
@@ -1263,7 +1281,7 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
   const verifierSubInitial = detail.subtasks.find((s) => s.stage === 'verification')!;
   const verifierIdInitial = verifierSubInitial.assignedAgentId || 'agent-sentinel-verify';
 
-  db.prepare(
+  await db.run(
     `UPDATE subtasks
      SET status = ?,
          output_payload_json = ?,
@@ -1272,7 +1290,6 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
          validation_notes = ?,
          completed_at = ?
      WHERE id = ?`,
-  ).run(
     researchValidation.passed ? 'completed' : 'failed_validation',
     JSON.stringify(researchOutput),
     researchOutput.researchSummary,
@@ -1282,7 +1299,7 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
     researchSub.id,
   );
 
-  postSignedAgentMessage({
+  await postSignedAgentMessage({
     taskId,
     subtaskId: researchSub.id,
     senderId: researchAgent.id,
@@ -1294,14 +1311,14 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
   });
 
   if (researchValidation.passed) {
-    incrementAgentTaskCounter(researchAgent.id, true);
-    submitWorkReceipt({
+    await incrementAgentTaskCounter(researchAgent.id, true);
+    await submitWorkReceipt({
       agentId: researchAgent.id,
       taskId,
       subtaskId: researchSub.id,
       issuerId:
         verifierIdInitial === researchAgent.id
-          ? getSecondaryValidatorId(researchAgent.id)
+          ? await getSecondaryValidatorId(researchAgent.id)
           : verifierIdInitial,
       outputHash: hashOutput(researchOutput),
       validationResult: 'passed',
@@ -1311,22 +1328,22 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
       autoSignAsIssuer: true,
     });
   } else {
-    updateTaskStatus(taskId, 'failed', 30, { errorSummary: researchValidation.summary });
-    releaseTaskAgents(taskId);
+    await updateTaskStatus(taskId, 'failed', 30, { errorSummary: researchValidation.summary });
+    await releaseTaskAgents(taskId);
     return;
   }
 
-  updateTaskStatus(taskId, 'running', 45);
+  await updateTaskStatus(taskId, 'running', 45);
   await sleep(stepDelayMs);
   if ((await checkPauseOrStop(taskId)) === 'stopped') {
-    releaseTaskAgents(taskId);
+    await releaseTaskAgents(taskId);
     return;
   }
 
   // ---------------- STAGE 2: BUDGETING / ANALYSIS ----------------
-  detail = getTaskById(taskId)!;
+  detail = (await getTaskById(taskId))!;
   const budgetSub = detail.subtasks.find((s) => s.stage === 'budgeting')!;
-  let budgetAgent = getAgentById(budgetSub.assignedAgentId!)!;
+  let budgetAgent = (await getAgentById(budgetSub.assignedAgentId!))!;
   const scopedBudgetInput = {
     objective: task.objective,
     constraints,
@@ -1334,7 +1351,7 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
   };
 
   if (budgetAgent.isQuarantined || budgetSub.accessRevoked) {
-    const replacement = replaceSubtaskAgent({
+    const replacement = await replaceSubtaskAgent({
       taskId,
       taskTitle: task.title,
       subtask: budgetSub,
@@ -1345,29 +1362,32 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
       reputationPenalty: 0,
     });
     if (!replacement) {
-      updateTaskStatus(taskId, 'failed', 45, {
+      await updateTaskStatus(taskId, 'failed', 45, {
         errorSummary: 'No qualified replacement analyst available.',
       });
-      releaseTaskAgents(taskId);
+      await releaseTaskAgents(taskId);
       return;
     }
     budgetAgent = replacement;
   }
 
-  db.prepare(
+  await db.run(
     `UPDATE subtasks SET status = 'running', input_payload_json = ?, started_at = ? WHERE id = ?`,
-  ).run(JSON.stringify(scopedBudgetInput), new Date().toISOString(), budgetSub.id);
-  updateTaskStatus(taskId, 'running', 55);
+    JSON.stringify(scopedBudgetInput),
+    new Date().toISOString(),
+    budgetSub.id,
+  );
+  await updateTaskStatus(taskId, 'running', 55);
 
   await sleep(stepDelayMs);
   if ((await checkPauseOrStop(taskId)) === 'stopped') {
-    releaseTaskAgents(taskId);
+    await releaseTaskAgents(taskId);
     return;
   }
 
-  const latestBudgetAgent = getAgentById(budgetAgent.id)!;
+  const latestBudgetAgent = (await getAgentById(budgetAgent.id))!;
   if (latestBudgetAgent.isQuarantined) {
-    const replacement = replaceSubtaskAgent({
+    const replacement = await replaceSubtaskAgent({
       taskId,
       taskTitle: task.title,
       subtask: budgetSub,
@@ -1378,10 +1398,10 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
       reputationPenalty: 0,
     });
     if (!replacement) {
-      updateTaskStatus(taskId, 'failed', 56, {
+      await updateTaskStatus(taskId, 'failed', 56, {
         errorSummary: 'No replacement analyst available after quarantine.',
       });
-      releaseTaskAgents(taskId);
+      await releaseTaskAgents(taskId);
       return;
     }
     budgetAgent = replacement;
@@ -1398,7 +1418,7 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
   );
   let budgetValidation = validateBudgetOutput(budgetOutput, constraints, researchOutput);
 
-  postSignedAgentMessage({
+  await postSignedAgentMessage({
     taskId,
     subtaskId: budgetSub.id,
     senderId: budgetAgent.id,
@@ -1410,7 +1430,7 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
   });
 
   if (!budgetValidation.passed) {
-    const secFail = recordSecurityEvent({
+    const secFail = await recordSecurityEvent({
       eventType: 'VALIDATION_FAILED',
       severity: 'critical',
       agentId: budgetAgent.id,
@@ -1427,13 +1447,13 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
       reputationDelta: -18,
     });
 
-    evaluateAndUnlockAchievements({
+    await evaluateAndUnlockAchievements({
       agentId: verifierIdInitial,
       taskId,
       securityEventId: secFail.id,
     });
 
-    postSignedAgentMessage({
+    await postSignedAgentMessage({
       taskId,
       subtaskId: budgetSub.id,
       senderId: verifierIdInitial,
@@ -1448,7 +1468,7 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
 
     await sleep(stepDelayMs);
 
-    const replacement = replaceSubtaskAgent({
+    const replacement = await replaceSubtaskAgent({
       taskId,
       taskTitle: task.title,
       subtask: budgetSub,
@@ -1460,24 +1480,24 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
     });
 
     if (!replacement) {
-      updateTaskStatus(taskId, 'failed', 58, {
+      await updateTaskStatus(taskId, 'failed', 58, {
         errorSummary: 'Bad work detected and no backup analyst was available.',
       });
-      releaseTaskAgents(taskId);
+      await releaseTaskAgents(taskId);
       return;
     }
 
     budgetAgent = replacement;
     await sleep(stepDelayMs);
     if ((await checkPauseOrStop(taskId)) === 'stopped') {
-      releaseTaskAgents(taskId);
+      await releaseTaskAgents(taskId);
       return;
     }
 
     budgetOutput = await runBudgetAgentStep(task.objective, constraints, researchOutput, false);
     budgetValidation = validateBudgetOutput(budgetOutput, constraints, researchOutput);
 
-    postSignedAgentMessage({
+    await postSignedAgentMessage({
       taskId,
       subtaskId: budgetSub.id,
       senderId: budgetAgent.id,
@@ -1489,7 +1509,7 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
     });
   }
 
-  db.prepare(
+  await db.run(
     `UPDATE subtasks
      SET status = ?,
          output_payload_json = ?,
@@ -1498,7 +1518,6 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
          validation_notes = ?,
          completed_at = ?
      WHERE id = ?`,
-  ).run(
     budgetValidation.passed ? 'completed' : 'failed_validation',
     JSON.stringify(budgetOutput),
     budgetOutput.rationale,
@@ -1509,19 +1528,19 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
   );
 
   if (!budgetValidation.passed) {
-    updateTaskStatus(taskId, 'failed', 62, { errorSummary: budgetValidation.summary });
-    releaseTaskAgents(taskId);
+    await updateTaskStatus(taskId, 'failed', 62, { errorSummary: budgetValidation.summary });
+    await releaseTaskAgents(taskId);
     return;
   }
 
-  incrementAgentTaskCounter(budgetAgent.id, true);
-  submitWorkReceipt({
+  await incrementAgentTaskCounter(budgetAgent.id, true);
+  await submitWorkReceipt({
     agentId: budgetAgent.id,
     taskId,
     subtaskId: budgetSub.id,
     issuerId:
       verifierIdInitial === budgetAgent.id
-        ? getSecondaryValidatorId(budgetAgent.id)
+        ? await getSecondaryValidatorId(budgetAgent.id)
         : verifierIdInitial,
     outputHash: hashOutput(budgetOutput),
     validationResult: 'passed',
@@ -1534,11 +1553,10 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
   if (constraints.requireHumanApproval) {
     const approvalId = `apr-${crypto.randomUUID().slice(0, 10)}`;
     const nowApr = new Date().toISOString();
-    db.prepare(
+    await db.run(
       `INSERT INTO approval_requests (
         id, task_id, subtask_id, requested_by_agent_id, action_type, summary, details_json, status, created_at
       ) VALUES (?, ?, ?, ?, 'BUDGET_COMMITMENT_APPROVAL', ?, ?, 'pending', ?)`,
-    ).run(
       approvalId,
       taskId,
       budgetSub.id,
@@ -1553,7 +1571,7 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
       nowApr,
     );
 
-    recordSecurityEvent({
+    await recordSecurityEvent({
       eventType: 'HUMAN_APPROVAL_REQUESTED',
       severity: 'info',
       agentId: budgetAgent.id,
@@ -1565,7 +1583,7 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
       evidence: { approvalId },
     });
 
-    updateTaskStatus(taskId, 'awaiting_approval', 70);
+    await updateTaskStatus(taskId, 'awaiting_approval', 70);
     eventBus.publish('approval:requested', {
       approvalId,
       taskId,
@@ -1573,31 +1591,31 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
     });
 
     if ((await checkPauseOrStop(taskId)) === 'stopped') {
-      releaseTaskAgents(taskId);
+      await releaseTaskAgents(taskId);
       return;
     }
   }
 
-  updateTaskStatus(taskId, 'running', 78, { missionPhase: 'verifying' });
+  await updateTaskStatus(taskId, 'running', 78, { missionPhase: 'verifying' });
   await sleep(stepDelayMs);
   if ((await checkPauseOrStop(taskId)) === 'stopped') {
-    releaseTaskAgents(taskId);
+    await releaseTaskAgents(taskId);
     return;
   }
 
   // ---------------- STAGE 3: GUARDIAN VERIFICATION ----------------
-  detail = getTaskById(taskId)!;
+  detail = (await getTaskById(taskId))!;
   const verifySub = detail.subtasks.find((s) => s.stage === 'verification')!;
-  let verifyAgent = getAgentById(verifySub.assignedAgentId!)!;
+  let verifyAgent = (await getAgentById(verifySub.assignedAgentId!))!;
   if (!verifyAgent.isQuarantined) {
-    setAgentMissionState(verifyAgent.id, 'busy', taskId, {
+    await setAgentMissionState(verifyAgent.id, 'busy', taskId, {
       currentStation: 'paradox-hq',
       workflowState: 'verifying',
     });
   }
 
   if (verifyAgent.isQuarantined || verifySub.accessRevoked) {
-    const replacement = replaceSubtaskAgent({
+    const replacement = await replaceSubtaskAgent({
       taskId,
       taskTitle: task.title,
       subtask: verifySub,
@@ -1608,16 +1626,15 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
       reputationPenalty: 0,
     });
     if (!replacement) {
-      updateTaskStatus(taskId, 'failed', 80, { errorSummary: 'No backup Guardian available.' });
-      releaseTaskAgents(taskId);
+      await updateTaskStatus(taskId, 'failed', 80, { errorSummary: 'No backup Guardian available.' });
+      await releaseTaskAgents(taskId);
       return;
     }
     verifyAgent = replacement;
   }
 
-  db.prepare(
+  await db.run(
     `UPDATE subtasks SET status = 'running', input_payload_json = ?, started_at = ? WHERE id = ?`,
-  ).run(
     JSON.stringify({ researchCount: researchOutput.options.length, budgetOutput }),
     new Date().toISOString(),
     verifySub.id,
@@ -1625,7 +1642,7 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
 
   await sleep(stepDelayMs);
   if ((await checkPauseOrStop(taskId)) === 'stopped') {
-    releaseTaskAgents(taskId);
+    await releaseTaskAgents(taskId);
     return;
   }
 
@@ -1636,7 +1653,7 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
   );
   const verifyValidation = validateVerificationOutput(verifyOutput, budgetOutput, constraints);
 
-  db.prepare(
+  await db.run(
     `UPDATE subtasks
      SET status = ?,
          output_payload_json = ?,
@@ -1645,7 +1662,6 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
          validation_notes = ?,
          completed_at = ?
      WHERE id = ?`,
-  ).run(
     verifyValidation.passed ? 'completed' : 'failed_validation',
     JSON.stringify(verifyOutput),
     verifyOutput.verificationNotes,
@@ -1655,7 +1671,7 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
     verifySub.id,
   );
 
-  postSignedAgentMessage({
+  await postSignedAgentMessage({
     taskId,
     subtaskId: verifySub.id,
     senderId: verifyAgent.id,
@@ -1667,14 +1683,14 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
   });
 
   if (!verifyValidation.passed) {
-    updateTaskStatus(taskId, 'failed', 88, { errorSummary: verifyValidation.summary });
-    releaseTaskAgents(taskId);
+    await updateTaskStatus(taskId, 'failed', 88, { errorSummary: verifyValidation.summary });
+    await releaseTaskAgents(taskId);
     return;
   }
 
-  incrementAgentTaskCounter(verifyAgent.id, true);
-  const peerIssuerId = getSecondaryValidatorId(verifyAgent.id);
-  submitWorkReceipt({
+  await incrementAgentTaskCounter(verifyAgent.id, true);
+  const peerIssuerId = await getSecondaryValidatorId(verifyAgent.id);
+  await submitWorkReceipt({
     agentId: verifyAgent.id,
     taskId,
     subtaskId: verifySub.id,
@@ -1688,7 +1704,15 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
   });
 
   // ---------------- FINAL COMBINED SYNTHESIS ----------------
+  const isComparison = constraints.taskTemplate === 'proposal-comparison';
+  const [cmpA, cmpB] = constraints.comparisonProposals || [
+    'Proposal Alpha (Modular Open-Mesh)',
+    'Proposal Beta (Hardened Zero-Trust Core)',
+  ];
+  const cmpCriteria = constraints.comparisonCriteria?.join(', ') || 'stated criteria';
+
   const finalResult: Record<string, unknown> = {
+    resultType: isComparison ? 'comparison' : 'budget',
     title: task.title,
     objective: task.objective,
     difficulty: task.difficulty,
@@ -1725,13 +1749,24 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
     lineItems: budgetOutput.selectedItems,
     constraintsChecked: verifyOutput.constraintsChecked,
     conclusion: verifyOutput.verificationNotes,
+    ...(isComparison
+      ? {
+          winningProposalName: cmpB,
+          runnerUpName: cmpA,
+          winnerScore: verifyOutput.auditedTotal,
+          runnerUpScore: budgetOutput.contingencyPct,
+          criterionLabel: cmpCriteria,
+        }
+      : {}),
   };
 
-  const paradoxSummary = `Paradox coordinated ${researchAgent.name} (${researchAgent.agentClass}), ${budgetAgent.name} (${budgetAgent.agentClass}), and Guardian ${verifyAgent.name} inside HQ. Approved $${verifyOutput.auditedTotal.toLocaleString()} out of $${constraints.maxBudget.toLocaleString()} (${verifyOutput.contingencyReserve.toLocaleString()} reserve) across ${budgetOutput.selectedItems.length} verified items.`;
+  const paradoxSummary = isComparison
+    ? `Paradox coordinated ${researchAgent.name} (${researchAgent.agentClass}), ${budgetAgent.name} (${budgetAgent.agentClass}), and Guardian ${verifyAgent.name} inside HQ. Comparison evaluated "${cmpA}" vs "${cmpB}" against [${cmpCriteria}]; certified winner "${cmpB}" scored ${verifyOutput.auditedTotal}/100 (runner-up ${budgetOutput.contingencyPct}/100).`
+    : `Paradox coordinated ${researchAgent.name} (${researchAgent.agentClass}), ${budgetAgent.name} (${budgetAgent.agentClass}), and Guardian ${verifyAgent.name} inside HQ. Approved $${verifyOutput.auditedTotal.toLocaleString()} out of $${constraints.maxBudget.toLocaleString()} ($${verifyOutput.contingencyReserve.toLocaleString()} reserve) across ${budgetOutput.selectedItems.length} verified items.`;
 
-  postSignedAgentMessage({
+  await postSignedAgentMessage({
     taskId,
-    senderId: getAgentById('agent-paradox') ? 'agent-paradox' : verifyAgent.id,
+    senderId: (await getAgentById('agent-paradox')) ? 'agent-paradox' : verifyAgent.id,
     recipientId: null,
     kind: 'final_synthesis',
     summary: paradoxSummary,
@@ -1740,18 +1775,20 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
   });
 
   const completedAt = new Date().toISOString();
-  updateTaskStatus(taskId, 'completed', 100, {
+  await updateTaskStatus(taskId, 'completed', 100, {
     missionPhase: 'completed',
     paradoxSummary,
     finalResult,
     completedAt,
   });
 
-  appendAuditLog({
+  await appendAuditLog({
     actorId: verifyAgent.id,
     eventType: 'TASK_COMPLETED',
     targetId: taskId,
-    summary: `Completed "${task.title}" with 3-agent verified consensus ($${verifyOutput.auditedTotal}/${constraints.maxBudget})`,
+    summary: isComparison
+      ? `Completed proposal comparison "${task.title}" with 3-agent verified consensus (${verifyOutput.auditedTotal}/100)`
+      : `Completed "${task.title}" with 3-agent verified consensus ($${verifyOutput.auditedTotal}/${constraints.maxBudget})`,
     payload: {
       team: [researchAgent.id, budgetAgent.id, verifyAgent.id],
       totalAllocated: verifyOutput.auditedTotal,
@@ -1760,29 +1797,31 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
     timestamp: completedAt,
   });
 
-  releaseTaskAgents(taskId);
-  const finalDetail = getTaskById(taskId);
-  if (finalDetail) {
-    eventBus.publish('task:completed', finalDetail);
+  await releaseTaskAgents(taskId);
+  if (eventBus.listenerCount('event') > 0) {
+    const finalDetail = await getTaskById(taskId);
+    if (finalDetail) {
+      eventBus.publish('task:completed', finalDetail);
+    }
   }
 }
 
-export function pauseTask(taskId: string, supervisorName: string): TaskRecord {
-  const detail = getTaskById(taskId);
+export async function pauseTask(taskId: string, supervisorName: string): Promise<TaskRecord> {
+  const detail = await getTaskById(taskId);
   if (!detail) throw new Error(`Task ${taskId} not found`);
   if (!['running', 'forming_team', 'awaiting_approval'].includes(detail.task.status)) {
     throw new Error(`Cannot pause task in status ${detail.task.status}`);
   }
 
-  updateTaskStatus(taskId, 'paused');
-  postSignedAgentMessage({
+  await updateTaskStatus(taskId, 'paused');
+  await postSignedAgentMessage({
     taskId,
     senderId: `human:${supervisorName}`,
     kind: 'human_control',
     summary: `Network Commander (${supervisorName}) PAUSED mission execution.`,
     payload: { action: 'pause', supervisorName },
   });
-  recordSecurityEvent({
+  await recordSecurityEvent({
     eventType: 'HUMAN_CONTROL_ENFORCED',
     severity: 'info',
     taskId,
@@ -1791,18 +1830,18 @@ export function pauseTask(taskId: string, supervisorName: string): TaskRecord {
     description: `Commander ${supervisorName} paused mission "${detail.task.title}"`,
     actorId: `human:${supervisorName}`,
   });
-  return getTaskById(taskId)!.task;
+  return (await getTaskById(taskId))!.task;
 }
 
-export function resumeTask(taskId: string, supervisorName: string): TaskRecord {
-  const detail = getTaskById(taskId);
+export async function resumeTask(taskId: string, supervisorName: string): Promise<TaskRecord> {
+  const detail = await getTaskById(taskId);
   if (!detail) throw new Error(`Task ${taskId} not found`);
   if (detail.task.status !== 'paused') {
     throw new Error(`Task ${taskId} is not paused (current status: ${detail.task.status})`);
   }
 
-  updateTaskStatus(taskId, 'running');
-  postSignedAgentMessage({
+  await updateTaskStatus(taskId, 'running');
+  await postSignedAgentMessage({
     taskId,
     senderId: `human:${supervisorName}`,
     kind: 'human_control',
@@ -1810,31 +1849,32 @@ export function resumeTask(taskId: string, supervisorName: string): TaskRecord {
     payload: { action: 'resume', supervisorName },
   });
   notifyTaskWaiters(taskId);
-  return getTaskById(taskId)!.task;
+  return (await getTaskById(taskId))!.task;
 }
 
-export function stopTask(
+export async function stopTask(
   taskId: string,
   supervisorName: string,
   reason = 'Terminated by Network Commander',
-): TaskRecord {
-  const db = getDb();
-  const detail = getTaskById(taskId);
+): Promise<TaskRecord> {
+  const db = await getDb();
+  const detail = await getTaskById(taskId);
   if (!detail) throw new Error(`Task ${taskId} not found`);
   if (['completed', 'stopped', 'failed'].includes(detail.task.status)) {
     throw new Error(`Task ${taskId} is already finalized (${detail.task.status})`);
   }
 
-  db.prepare(
+  await db.run(
     `UPDATE subtasks SET status = 'cancelled', access_revoked = 1 WHERE task_id = ? AND status IN ('pending', 'running')`,
-  ).run(taskId);
+    taskId,
+  );
 
-  updateTaskStatus(taskId, 'stopped', detail.task.progressPct, {
+  await updateTaskStatus(taskId, 'stopped', detail.task.progressPct, {
     errorSummary: reason,
     completedAt: new Date().toISOString(),
   });
 
-  postSignedAgentMessage({
+  await postSignedAgentMessage({
     taskId,
     senderId: `human:${supervisorName}`,
     kind: 'human_control',
@@ -1842,7 +1882,7 @@ export function stopTask(
     payload: { action: 'stop', reason, supervisorName },
   });
 
-  recordSecurityEvent({
+  await recordSecurityEvent({
     eventType: 'HUMAN_CONTROL_ENFORCED',
     severity: 'warning',
     taskId,
@@ -1852,44 +1892,47 @@ export function stopTask(
     actorId: `human:${supervisorName}`,
   });
 
-  releaseTaskAgents(taskId);
+  await releaseTaskAgents(taskId);
   notifyTaskWaiters(taskId);
   eventBus.publish('task:stopped', { taskId, reason, supervisorName });
-  return getTaskById(taskId)!.task;
+  return (await getTaskById(taskId))!.task;
 }
 
-export function decideApproval(
+export async function decideApproval(
   approvalId: string,
   decision: 'approved' | 'rejected',
   supervisorName: string,
   note?: string,
-): ApprovalRequest {
-  const db = getDb();
-  const row = db.prepare('SELECT * FROM approval_requests WHERE id = ?').get(approvalId) as unknown as
-    | {
-        id: string;
-        task_id: string;
-        subtask_id: string;
-        requested_by_agent_id: string;
-        action_type: string;
-        summary: string;
-        details_json: string;
-        status: string;
-      }
-    | undefined;
+): Promise<ApprovalRequest> {
+  const db = await getDb();
+  const row = await db.get<{
+    id: string;
+    task_id: string;
+    subtask_id: string;
+    requested_by_agent_id: string;
+    action_type: string;
+    summary: string;
+    details_json: string;
+    status: string;
+  }>('SELECT * FROM approval_requests WHERE id = ?', approvalId);
   if (!row) throw new Error(`Approval request ${approvalId} not found`);
   if (row.status !== 'pending') {
     throw new Error(`Approval ${approvalId} has already been ${row.status}`);
   }
 
   const now = new Date().toISOString();
-  db.prepare(
+  await db.run(
     `UPDATE approval_requests
      SET status = ?, decided_by = ?, decision_note = ?, decided_at = ?
      WHERE id = ?`,
-  ).run(decision, supervisorName, note || null, now, approvalId);
+    decision,
+    supervisorName,
+    note || null,
+    now,
+    approvalId,
+  );
 
-  appendAuditLog({
+  await appendAuditLog({
     actorId: `human:${supervisorName}`,
     eventType: decision === 'approved' ? 'HUMAN_APPROVAL_GRANTED' : 'HUMAN_APPROVAL_REJECTED',
     targetId: row.task_id,
@@ -1898,7 +1941,7 @@ export function decideApproval(
     timestamp: now,
   });
 
-  postSignedAgentMessage({
+  await postSignedAgentMessage({
     taskId: row.task_id,
     subtaskId: row.subtask_id,
     senderId: `human:${supervisorName}`,
@@ -1908,13 +1951,13 @@ export function decideApproval(
   });
 
   if (decision === 'approved') {
-    updateTaskStatus(row.task_id, 'running');
+    await updateTaskStatus(row.task_id, 'running');
     notifyTaskWaiters(row.task_id);
   } else {
-    stopTask(row.task_id, supervisorName, note || 'Rejected during Commander approval gate');
+    await stopTask(row.task_id, supervisorName, note || 'Rejected during Commander approval gate');
   }
 
-  const updated = listApprovalRequests().find((a) => a.id === approvalId)!;
+  const updated = (await listApprovalRequests()).find((a) => a.id === approvalId)!;
   eventBus.publish('approval:decided', { approval: updated });
   return updated;
 }

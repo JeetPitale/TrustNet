@@ -16,7 +16,7 @@ describe('TrustNet Full Production Server E2E (Static UI + REST + SSE)', () => {
 
   before(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trustnet-e2e-'));
-    resetDbConnection(path.join(tmpDir, 'e2e.db'));
+    await resetDbConnection(path.join(tmpDir, 'e2e.db'));
     await seedDatabaseIfEmpty();
 
     const app = createApp();
@@ -33,7 +33,7 @@ describe('TrustNet Full Production Server E2E (Static UI + REST + SSE)', () => {
 
   after(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    closeDb();
+    await closeDb();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 

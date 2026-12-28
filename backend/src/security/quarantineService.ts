@@ -9,21 +9,21 @@ import {
 import { eventBus } from '../events/eventBus.js';
 import type { AgentDNA } from '../types/domain.js';
 
-export function quarantineAgent(params: {
+export async function quarantineAgent(params: {
   agentId: string;
   reason: string;
   actorId: string;
   taskId?: string | null;
   subtaskId?: string | null;
-}): AgentDNA {
-  const db = getDb();
-  const agent = getAgentById(params.agentId);
+}): Promise<AgentDNA> {
+  const db = await getDb();
+  const agent = await getAgentById(params.agentId);
   if (!agent) {
     throw new Error(`Agent ${params.agentId} not found`);
   }
 
   const now = new Date().toISOString();
-  db.prepare(
+  await db.run(
     `UPDATE agents
      SET is_quarantined = 1,
          quarantine_reason = ?,
@@ -34,18 +34,22 @@ export function quarantineAgent(params: {
          workflow_state = 'quarantined',
          updated_at = ?
      WHERE id = ?`,
-  ).run(params.reason, now, params.agentId);
+    params.reason,
+    now,
+    params.agentId,
+  );
 
   // Revoke active subtask access for this agent
-  db.prepare(
+  await db.run(
     `UPDATE subtasks
      SET access_revoked = 1
      WHERE assigned_agent_id = ? AND status IN ('pending', 'running')`,
-  ).run(params.agentId);
+    params.agentId,
+  );
 
-  blockAgentCollaborationEdges(params.agentId);
+  await blockAgentCollaborationEdges(params.agentId);
 
-  recordSecurityEvent({
+  await recordSecurityEvent({
     eventType: 'AGENT_QUARANTINED',
     severity: 'critical',
     agentId: params.agentId,
@@ -62,7 +66,7 @@ export function quarantineAgent(params: {
     actorId: params.actorId,
   });
 
-  const updated = getAgentById(params.agentId)!;
+  const updated = (await getAgentById(params.agentId))!;
   eventBus.publish('agent:quarantined', {
     agent: updated,
     reason: params.reason,
@@ -72,19 +76,19 @@ export function quarantineAgent(params: {
   return updated;
 }
 
-export function releaseAgentFromQuarantine(params: {
+export async function releaseAgentFromQuarantine(params: {
   agentId: string;
   actorId: string;
   note?: string;
-}): AgentDNA {
-  const db = getDb();
-  const agent = getAgentById(params.agentId);
+}): Promise<AgentDNA> {
+  const db = await getDb();
+  const agent = await getAgentById(params.agentId);
   if (!agent) {
     throw new Error(`Agent ${params.agentId} not found`);
   }
 
   const now = new Date().toISOString();
-  db.prepare(
+  await db.run(
     `UPDATE agents
      SET is_quarantined = 0,
          quarantine_reason = NULL,
@@ -94,11 +98,13 @@ export function releaseAgentFromQuarantine(params: {
          workflow_state = 'idle',
          updated_at = ?
      WHERE id = ?`,
-  ).run(now, params.agentId);
+    now,
+    params.agentId,
+  );
 
-  unblockAgentCollaborationEdges(params.agentId);
+  await unblockAgentCollaborationEdges(params.agentId);
 
-  recordSecurityEvent({
+  await recordSecurityEvent({
     eventType: 'AGENT_RELEASED',
     severity: 'info',
     agentId: params.agentId,
@@ -109,7 +115,7 @@ export function releaseAgentFromQuarantine(params: {
     actorId: params.actorId,
   });
 
-  appendAuditLog({
+  await appendAuditLog({
     actorId: params.actorId,
     eventType: 'AGENT_QUARANTINE_RELEASED',
     targetId: params.agentId,
@@ -117,7 +123,7 @@ export function releaseAgentFromQuarantine(params: {
     payload: { note: params.note || null },
   });
 
-  const updated = getAgentById(params.agentId)!;
+  const updated = (await getAgentById(params.agentId))!;
   eventBus.publish('agent:released', { agent: updated, actorId: params.actorId });
   eventBus.publish('agent:updated', { agent: updated });
   return updated;

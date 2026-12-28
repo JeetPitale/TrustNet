@@ -660,28 +660,49 @@ export const CommandCenter: React.FC<Props> = ({
               </div>
 
               <div className="p-5">
-                {task.finalResult ? (
+                {task.finalResult ? (() => {
+                  const fr = task.finalResult as Record<string, unknown>;
+                  const isComparison = fr.resultType === 'comparison';
+                  return (
                   <div className="space-y-4 text-xs">
                     <div className="grid grid-cols-3 gap-2">
                       <div className="border-2 border-[#0A0A0A] bg-[#7BFFB1] p-2.5">
-                        <div className="font-mono text-[10px] font-bold">ALLOCATED</div>
+                        <div className="font-mono text-[10px] font-bold">
+                          {isComparison ? 'WINNER SCORE' : 'ALLOCATED'}
+                        </div>
                         <div className="mt-0.5 font-mono text-lg font-extrabold">
-                          ${Number(task.finalResult.totalAllocated || 0).toLocaleString()}
+                          {isComparison
+                            ? `${Number(fr.winnerScore || fr.totalAllocated || 0)}/100`
+                            : `$${Number(fr.totalAllocated || 0).toLocaleString()}`}
                         </div>
                       </div>
                       <div className="border-2 border-[#0A0A0A] bg-[#FAF8E6] p-2.5">
-                        <div className="font-mono text-[10px] font-bold">BUDGET CAP</div>
+                        <div className="font-mono text-[10px] font-bold">
+                          {isComparison ? 'SCALE MAX' : 'BUDGET CAP'}
+                        </div>
                         <div className="mt-0.5 font-mono text-lg font-extrabold">
-                          ${Number(task.finalResult.maxBudget || 0).toLocaleString()}
+                          {isComparison
+                            ? `${Number(fr.maxBudget || 100)} PTS`
+                            : `$${Number(fr.maxBudget || 0).toLocaleString()}`}
                         </div>
                       </div>
                       <div className="border-2 border-[#0A0A0A] bg-[#00E5F0] p-2.5">
-                        <div className="font-mono text-[10px] font-bold">RESERVE</div>
+                        <div className="font-mono text-[10px] font-bold">
+                          {isComparison ? 'RUNNER-UP' : 'RESERVE'}
+                        </div>
                         <div className="mt-0.5 font-mono text-lg font-extrabold">
-                          ${Number(task.finalResult.contingencyReserve || 0).toLocaleString()}
+                          {isComparison
+                            ? `${Number(fr.runnerUpScore || 0)}/100`
+                            : `$${Number(fr.contingencyReserve || 0).toLocaleString()}`}
                         </div>
                       </div>
                     </div>
+
+                    {isComparison && (
+                      <div className="border-2 border-[#0A0A0A] bg-[#D4BBFF] p-2.5 font-mono text-[11px] font-bold">
+                        WINNER: {String(fr.winningProposalName || '')} | CRITERION: {String(fr.criterionLabel || '')}
+                      </div>
+                    )}
 
                     {Array.isArray(task.finalResult.teamUsed) && (
                       <div>
@@ -717,10 +738,10 @@ export const CommandCenter: React.FC<Props> = ({
 
                     <div>
                       <div className="mb-1.5 font-mono text-[11px] font-extrabold uppercase">
-                        APPROVED LINE ITEMS
+                        {isComparison ? 'CRITERION BREAKDOWN' : 'APPROVED LINE ITEMS'}
                       </div>
                       <div className="divide-y-2 divide-[#0A0A0A] border-2 border-[#0A0A0A] bg-[#FAF8E6]">
-                        {((task.finalResult.lineItems as Array<{
+                        {((fr.lineItems as Array<{
                           category: string;
                           name: string;
                           cost: number;
@@ -733,7 +754,7 @@ export const CommandCenter: React.FC<Props> = ({
                               </div>
                             </div>
                             <span className="font-mono font-extrabold">
-                              ${item.cost.toLocaleString()}
+                              {isComparison ? `${item.cost} pts` : `$${item.cost.toLocaleString()}`}
                             </span>
                           </div>
                         ))}
@@ -745,7 +766,7 @@ export const CommandCenter: React.FC<Props> = ({
                         VALIDATION CHECKS
                       </div>
                       <div className="space-y-1.5">
-                        {((task.finalResult.constraintsChecked as Array<{
+                        {((fr.constraintsChecked as Array<{
                           rule: string;
                           passed: boolean;
                           detail: string;
@@ -764,7 +785,8 @@ export const CommandCenter: React.FC<Props> = ({
                       </div>
                     </div>
                   </div>
-                ) : (
+                  );
+                })() : (
                   <div className="flex h-48 flex-col items-center justify-center border-2 border-dashed border-[#0A0A0A] bg-[#FAF8E6] p-6 text-center font-mono text-xs font-bold">
                     {task.status === 'stopped' || task.status === 'failed' ? (
                       <>

@@ -92,7 +92,7 @@ export function hashOutput(output: unknown): string {
   return crypto.createHash('sha256').update(canonicalJson(output)).digest('hex');
 }
 
-export function adjustAgentReputation(params: {
+export async function adjustAgentReputation(params: {
   agentId: string;
   delta: number;
   reason: string;
@@ -101,9 +101,9 @@ export function adjustAgentReputation(params: {
   receiptId?: string | null;
   securityEventId?: string | null;
   actorId?: string;
-}): ReputationEvent {
-  const db = getDb();
-  const agent = getAgentById(params.agentId);
+}): Promise<ReputationEvent> {
+  const db = await getDb();
+  const agent = await getAgentById(params.agentId);
   if (!agent) {
     throw new Error(`Agent ${params.agentId} not found`);
   }
@@ -114,18 +114,18 @@ export function adjustAgentReputation(params: {
   const id = `rep-${crypto.randomUUID().slice(0, 12)}`;
   const createdAt = new Date().toISOString();
 
-  db.prepare(`UPDATE agents SET reputation = ?, updated_at = ? WHERE id = ?`).run(
+  await db.run(
+    `UPDATE agents SET reputation = ?, updated_at = ? WHERE id = ?`,
     newScore,
     createdAt,
     params.agentId,
   );
 
-  db.prepare(
+  await db.run(
     `INSERT INTO reputation_events (
       id, agent_id, task_id, receipt_id, security_event_id,
       previous_score, delta, new_score, reason, evidence_summary, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
     id,
     params.agentId,
     params.taskId ?? null,
@@ -153,7 +153,7 @@ export function adjustAgentReputation(params: {
     createdAt,
   };
 
-  appendAuditLog({
+  await appendAuditLog({
     actorId: params.actorId || 'system:reputation',
     eventType: 'REPUTATION_CHANGED',
     targetId: params.agentId,
@@ -170,7 +170,7 @@ export function adjustAgentReputation(params: {
     timestamp: createdAt,
   });
 
-  const updatedAgent = getAgentById(params.agentId)!;
+  const updatedAgent = (await getAgentById(params.agentId))!;
   eventBus.publish('reputation:changed', { reputationEvent: event, agent: updatedAgent });
   eventBus.publish('agent:updated', { agent: updatedAgent });
 
@@ -197,7 +197,7 @@ export interface ReceiptSubmissionResult {
  * Rejects self-issued claims, invalid issuer signatures, fabricated output hashes, and duplicates.
  * Awards XP and achievements ONLY on verified passed receipts.
  */
-export function submitWorkReceipt(input: {
+export async function submitWorkReceipt(input: {
   agentId: string;
   taskId: string;
   subtaskId: string;
@@ -209,12 +209,12 @@ export function submitWorkReceipt(input: {
   xpAwarded?: number;
   issuerSignature?: string;
   autoSignAsIssuer?: boolean;
-}): ReceiptSubmissionResult {
-  const db = getDb();
+}): Promise<ReceiptSubmissionResult> {
+  const db = await getDb();
 
   // 1. Reject self-issued reputation/XP claims
   if (input.issuerId === input.agentId) {
-    const sec = recordSecurityEvent({
+    const sec = await recordSecurityEvent({
       eventType: 'SELF_ISSUED_RECEIPT',
       severity: 'critical',
       agentId: input.agentId,
@@ -231,7 +231,7 @@ export function submitWorkReceipt(input: {
       },
       reputationDelta: -6,
     });
-    adjustAgentReputation({
+    await adjustAgentReputation({
       agentId: input.agentId,
       delta: -6,
       reason: 'Attempted self-issued work receipt rejected',
@@ -248,9 +248,9 @@ export function submitWorkReceipt(input: {
   }
 
   // 2. Verify issuer exists & has validation certification scope
-  const issuer = getAgentById(input.issuerId);
+  const issuer = await getAgentById(input.issuerId);
   if (!issuer || !issuer.permissions.includes('validation:certify')) {
-    const sec = recordSecurityEvent({
+    const sec = await recordSecurityEvent({
       eventType: 'FABRICATED_RECEIPT',
       severity: 'critical',
       agentId: input.agentId,
@@ -271,23 +271,21 @@ export function submitWorkReceipt(input: {
   }
 
   // 3. Verify task & subtask exist and outputHash matches real persisted output
-  const subtask = db
-    .prepare(
-      `SELECT id, task_id, assigned_agent_id, previous_agent_id, output_payload_json
-       FROM subtasks WHERE id = ? AND task_id = ?`,
-    )
-    .get(input.subtaskId, input.taskId) as
-    | {
-        id: string;
-        task_id: string;
-        assigned_agent_id: string | null;
-        previous_agent_id: string | null;
-        output_payload_json: string | null;
-      }
-    | undefined;
+  const subtask = await db.get<{
+    id: string;
+    task_id: string;
+    assigned_agent_id: string | null;
+    previous_agent_id: string | null;
+    output_payload_json: string | null;
+  }>(
+    `SELECT id, task_id, assigned_agent_id, previous_agent_id, output_payload_json
+     FROM subtasks WHERE id = ? AND task_id = ?`,
+    input.subtaskId,
+    input.taskId,
+  );
 
   if (!subtask || !subtask.output_payload_json) {
-    const sec = recordSecurityEvent({
+    const sec = await recordSecurityEvent({
       eventType: 'FABRICATED_RECEIPT',
       severity: 'critical',
       agentId: input.agentId,
@@ -303,8 +301,8 @@ export function submitWorkReceipt(input: {
       },
       reputationDelta: -6,
     });
-    if (getAgentById(input.agentId)) {
-      adjustAgentReputation({
+    if (await getAgentById(input.agentId)) {
+      await adjustAgentReputation({
         agentId: input.agentId,
         delta: -6,
         reason: 'Fabricated work receipt referencing missing task output',
@@ -323,7 +321,7 @@ export function submitWorkReceipt(input: {
 
   const persistedOutputHash = hashOutput(JSON.parse(subtask.output_payload_json));
   if (persistedOutputHash !== input.outputHash) {
-    const sec = recordSecurityEvent({
+    const sec = await recordSecurityEvent({
       eventType: 'FABRICATED_RECEIPT',
       severity: 'critical',
       agentId: input.agentId,
@@ -338,8 +336,8 @@ export function submitWorkReceipt(input: {
       },
       reputationDelta: -6,
     });
-    if (getAgentById(input.agentId)) {
-      adjustAgentReputation({
+    if (await getAgentById(input.agentId)) {
+      await adjustAgentReputation({
         agentId: input.agentId,
         delta: -6,
         reason: 'Output digest mismatch on work receipt claim',
@@ -367,12 +365,12 @@ export function submitWorkReceipt(input: {
   };
 
   const signature = input.autoSignAsIssuer
-    ? signAgentPayload(input.issuerId, signablePayload)
+    ? await signAgentPayload(input.issuerId, signablePayload)
     : input.issuerSignature || '';
 
-  const sigCheck = verifyAgentSignature(input.issuerId, signablePayload, signature);
+  const sigCheck = await verifyAgentSignature(input.issuerId, signablePayload, signature);
   if (!sigCheck.valid) {
-    const sec = recordSecurityEvent({
+    const sec = await recordSecurityEvent({
       eventType: 'FABRICATED_RECEIPT',
       severity: 'critical',
       agentId: input.agentId,
@@ -388,8 +386,8 @@ export function submitWorkReceipt(input: {
       },
       reputationDelta: -6,
     });
-    if (getAgentById(input.agentId)) {
-      adjustAgentReputation({
+    if (await getAgentById(input.agentId)) {
+      await adjustAgentReputation({
         agentId: input.agentId,
         delta: -6,
         reason: 'Forged validator signature on work receipt',
@@ -412,11 +410,12 @@ export function submitWorkReceipt(input: {
     .update(`${input.taskId}|${input.subtaskId}|${input.agentId}|${input.outputHash}`)
     .digest('hex');
 
-  const existing = db
-    .prepare('SELECT id FROM work_receipts WHERE receipt_key = ?')
-    .get(receiptKey) as { id: string } | undefined;
+  const existing = await db.get<{ id: string }>(
+    'SELECT id FROM work_receipts WHERE receipt_key = ?',
+    receiptKey,
+  );
   if (existing) {
-    const sec = recordSecurityEvent({
+    const sec = await recordSecurityEvent({
       eventType: 'DUPLICATE_RECEIPT',
       severity: 'warning',
       agentId: input.agentId,
@@ -432,8 +431,8 @@ export function submitWorkReceipt(input: {
       },
       reputationDelta: -3,
     });
-    if (getAgentById(input.agentId)) {
-      adjustAgentReputation({
+    if (await getAgentById(input.agentId)) {
+      await adjustAgentReputation({
         agentId: input.agentId,
         delta: -3,
         reason: 'Duplicate work receipt replay detected',
@@ -456,12 +455,11 @@ export function submitWorkReceipt(input: {
   const delta = input.scoreDelta ?? (input.validationResult === 'passed' ? 3.5 : -12);
   const xpAwarded = input.validationResult === 'passed' ? Math.max(10, input.xpAwarded ?? 35) : 0;
 
-  db.prepare(
+  await db.run(
     `INSERT INTO work_receipts (
       id, receipt_key, agent_id, task_id, subtask_id, issuer_id, output_hash,
       validation_result, score_delta, xp_awarded, summary, issuer_signature, verified, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
-  ).run(
     id,
     receiptKey,
     input.agentId,
@@ -477,7 +475,7 @@ export function submitWorkReceipt(input: {
     createdAt,
   );
 
-  appendAuditLog({
+  await appendAuditLog({
     actorId: input.issuerId,
     eventType: 'WORK_RECEIPT_ISSUED',
     targetId: input.agentId,
@@ -495,7 +493,7 @@ export function submitWorkReceipt(input: {
   });
 
   if (xpAwarded > 0) {
-    awardVerifiedXp({
+    await awardVerifiedXp({
       agentId: input.agentId,
       taskId: input.taskId,
       receiptId: id,
@@ -504,7 +502,7 @@ export function submitWorkReceipt(input: {
     });
   }
 
-  const reputationEvent = adjustAgentReputation({
+  const reputationEvent = await adjustAgentReputation({
     agentId: input.agentId,
     delta,
     reason:
@@ -518,12 +516,12 @@ export function submitWorkReceipt(input: {
   });
 
   if (input.validationResult === 'passed') {
-    evaluateAndUnlockAchievements({
+    await evaluateAndUnlockAchievements({
       agentId: input.agentId,
       taskId: input.taskId,
       receiptId: id,
     });
-    evaluateAndUnlockAchievements({
+    await evaluateAndUnlockAchievements({
       agentId: input.issuerId,
       taskId: input.taskId,
       receiptId: id,
@@ -554,12 +552,12 @@ export function submitWorkReceipt(input: {
   };
 }
 
-export function listReputationEvents(filters?: {
+export async function listReputationEvents(filters?: {
   agentId?: string;
   taskId?: string;
   limit?: number;
-}): ReputationEvent[] {
-  const db = getDb();
+}): Promise<ReputationEvent[]> {
+  const db = await getDb();
   const clauses: string[] = [];
   const args: Array<string | number> = [];
 
@@ -574,14 +572,19 @@ export function listReputationEvents(filters?: {
 
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
   const limit = Math.min(Math.max(filters?.limit ?? 100, 1), 300);
-  const rows = db
-    .prepare(`SELECT * FROM reputation_events ${where} ORDER BY created_at DESC LIMIT ?`)
-    .all(...args, limit) as unknown as ReputationRow[];
+  const rows = await db.all<ReputationRow>(
+    `SELECT * FROM reputation_events ${where} ORDER BY created_at DESC LIMIT ?`,
+    ...args,
+    limit,
+  );
   return rows.map(rowToReputationEvent);
 }
 
-export function listWorkReceipts(filters?: { agentId?: string; taskId?: string }): WorkReceipt[] {
-  const db = getDb();
+export async function listWorkReceipts(filters?: {
+  agentId?: string;
+  taskId?: string;
+}): Promise<WorkReceipt[]> {
+  const db = await getDb();
   const clauses: string[] = [];
   const args: string[] = [];
 
@@ -595,26 +598,26 @@ export function listWorkReceipts(filters?: { agentId?: string; taskId?: string }
   }
 
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-  const rows = db
-    .prepare(`SELECT * FROM work_receipts ${where} ORDER BY created_at DESC LIMIT 100`)
-    .all(...args) as unknown as ReceiptRow[];
+  const rows = await db.all<ReceiptRow>(
+    `SELECT * FROM work_receipts ${where} ORDER BY created_at DESC LIMIT 100`,
+    ...args,
+  );
   return rows.map(rowToReceipt);
 }
 
-export function getTrustPassport(agentId: string): TrustPassport | null {
-  const agent = getAgentById(agentId);
+export async function getTrustPassport(agentId: string): Promise<TrustPassport | null> {
+  const agent = await getAgentById(agentId);
   if (!agent) return null;
 
-  const db = getDb();
-  const reputationHistory = listReputationEvents({ agentId, limit: 30 }).reverse();
-  const xpHistory = listXpEvents(agentId, 30);
-  const achievements = listAgentAchievements(agentId);
-  const recentReceipts = listWorkReceipts({ agentId }).slice(0, 15);
-  const secRows = db
-    .prepare(
-      `SELECT * FROM security_events WHERE agent_id = ? OR target_agent_id = ? ORDER BY created_at DESC LIMIT 15`,
-    )
-    .all(agentId, agentId) as unknown as Array<{
+  const db = await getDb();
+  const [reputationHistory, xpHistory, achievements, recentReceipts] = await Promise.all([
+    listReputationEvents({ agentId, limit: 30 }).then((list) => list.reverse()),
+    listXpEvents(agentId, 30),
+    listAgentAchievements(agentId),
+    listWorkReceipts({ agentId }).then((list) => list.slice(0, 15)),
+  ]);
+
+  const secRows = await db.all<{
     id: string;
     event_type: string;
     severity: string;
@@ -628,7 +631,11 @@ export function getTrustPassport(agentId: string): TrustPassport | null {
     evidence_json: string;
     reputation_delta: number;
     created_at: string;
-  }>;
+  }>(
+    `SELECT * FROM security_events WHERE agent_id = ? OR target_agent_id = ? ORDER BY created_at DESC LIMIT 15`,
+    agentId,
+    agentId,
+  );
 
   const securityIncidents = secRows.map((row) => ({
     id: row.id,
@@ -646,16 +653,7 @@ export function getTrustPassport(agentId: string): TrustPassport | null {
     createdAt: row.created_at,
   }));
 
-  const taskRows = db
-    .prepare(
-      `SELECT s.task_id, t.title, s.stage, s.mission_role, s.status, s.validation_status, s.completed_at
-       FROM subtasks s
-       JOIN tasks t ON t.id = s.task_id
-       WHERE s.assigned_agent_id = ? OR s.previous_agent_id = ?
-       ORDER BY COALESCE(s.completed_at, t.created_at) DESC
-       LIMIT 12`,
-    )
-    .all(agentId, agentId) as unknown as Array<{
+  const taskRows = await db.all<{
     task_id: string;
     title: string;
     stage: SubtaskStage;
@@ -663,7 +661,16 @@ export function getTrustPassport(agentId: string): TrustPassport | null {
     status: SubtaskStatus;
     validation_status: string;
     completed_at: string | null;
-  }>;
+  }>(
+    `SELECT s.task_id, t.title, s.stage, s.mission_role, s.status, s.validation_status, s.completed_at
+     FROM subtasks s
+     JOIN tasks t ON t.id = s.task_id
+     WHERE s.assigned_agent_id = ? OR s.previous_agent_id = ?
+     ORDER BY COALESCE(s.completed_at, t.created_at) DESC
+     LIMIT 12`,
+    agentId,
+    agentId,
+  );
 
   return {
     agent,

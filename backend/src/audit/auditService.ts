@@ -43,23 +43,23 @@ export function computeAuditHash(
   return crypto.createHash('sha256').update(preimage).digest('hex');
 }
 
-export function appendAuditLog(params: {
+export async function appendAuditLog(params: {
   actorId: string;
   eventType: string;
   targetId?: string | null;
   summary: string;
   payload?: Record<string, unknown>;
   timestamp?: string;
-}): AuditEntry {
-  const db = getDb();
+}): Promise<AuditEntry> {
+  const db = await getDb();
   const id = `aud-${crypto.randomUUID().slice(0, 12)}`;
   const timestamp = params.timestamp || new Date().toISOString();
   const payloadJson = canonicalJson(params.payload || {});
   const targetId = params.targetId ?? null;
 
-  const latest = db
-    .prepare('SELECT entry_hash FROM audit_logs ORDER BY seq DESC LIMIT 1')
-    .get() as { entry_hash: string } | undefined;
+  const latest = await db.get<{ entry_hash: string }>(
+    'SELECT entry_hash FROM audit_logs ORDER BY seq DESC LIMIT 1',
+  );
   const prevHash = latest?.entry_hash || GENESIS_HASH;
   const entryHash = computeAuditHash(prevHash, {
     id,
@@ -71,12 +71,25 @@ export function appendAuditLog(params: {
     payloadJson,
   });
 
-  const info = db
-    .prepare(
-      `INSERT INTO audit_logs (id, timestamp, actor_id, event_type, target_id, summary, payload_json, prev_hash, entry_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(id, timestamp, params.actorId, params.eventType, targetId, params.summary, payloadJson, prevHash, entryHash);
+  const insertSql =
+    db.dialect === 'postgres'
+      ? `INSERT INTO audit_logs (id, timestamp, actor_id, event_type, target_id, summary, payload_json, prev_hash, entry_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`
+      : `INSERT INTO audit_logs (id, timestamp, actor_id, event_type, target_id, summary, payload_json, prev_hash, entry_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+  const info = await db.run(
+    insertSql,
+    id,
+    timestamp,
+    params.actorId,
+    params.eventType,
+    targetId,
+    params.summary,
+    payloadJson,
+    prevHash,
+    entryHash,
+  );
 
   const created: AuditEntry = {
     seq: Number(info.lastInsertRowid),
@@ -104,13 +117,13 @@ export function appendAuditLog(params: {
   return created;
 }
 
-export function listAuditLogs(filters?: {
+export async function listAuditLogs(filters?: {
   actorId?: string;
   eventType?: string;
   targetId?: string;
   limit?: number;
-}): AuditEntry[] {
-  const db = getDb();
+}): Promise<AuditEntry[]> {
+  const db = await getDb();
   const clauses: string[] = [];
   const args: Array<string | number> = [];
 
@@ -129,9 +142,7 @@ export function listAuditLogs(filters?: {
 
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
   const limit = Math.min(Math.max(filters?.limit ?? 150, 1), 500);
-  const rows = db
-    .prepare(`SELECT * FROM audit_logs ${where} ORDER BY seq DESC LIMIT ?`)
-    .all(...args, limit) as Array<{
+  const rows = await db.all<{
     seq: number;
     id: string;
     timestamp: string;
@@ -142,10 +153,10 @@ export function listAuditLogs(filters?: {
     payload_json: string;
     prev_hash: string;
     entry_hash: string;
-  }>;
+  }>(`SELECT * FROM audit_logs ${where} ORDER BY seq DESC LIMIT ?`, ...args, limit);
 
   return rows.map((row) => ({
-    seq: row.seq,
+    seq: Number(row.seq),
     id: row.id,
     timestamp: row.timestamp,
     actorId: row.actor_id,
@@ -158,15 +169,15 @@ export function listAuditLogs(filters?: {
   }));
 }
 
-export function verifyAuditChain(): {
+export async function verifyAuditChain(): Promise<{
   valid: boolean;
   totalEntries: number;
   headHash: string;
   brokenAtSeq?: number;
   reason?: string;
-} {
-  const db = getDb();
-  const rows = db.prepare('SELECT * FROM audit_logs ORDER BY seq ASC').all() as Array<{
+}> {
+  const db = await getDb();
+  const rows = await db.all<{
     seq: number;
     id: string;
     timestamp: string;
@@ -177,7 +188,7 @@ export function verifyAuditChain(): {
     payload_json: string;
     prev_hash: string;
     entry_hash: string;
-  }>;
+  }>('SELECT * FROM audit_logs ORDER BY seq ASC');
 
   let expectedPrev = GENESIS_HASH;
   for (const row of rows) {

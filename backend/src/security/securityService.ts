@@ -38,7 +38,7 @@ function rowToSecurityEvent(row: SecurityRow): SecurityEvent {
   };
 }
 
-export function recordSecurityEvent(input: {
+export async function recordSecurityEvent(input: {
   eventType: SecurityEventType;
   severity: SecuritySeverity;
   agentId?: string | null;
@@ -51,19 +51,18 @@ export function recordSecurityEvent(input: {
   evidence?: Record<string, unknown>;
   reputationDelta?: number;
   actorId?: string;
-}): SecurityEvent {
-  const db = getDb();
+}): Promise<SecurityEvent> {
+  const db = await getDb();
   const id = `sec-${crypto.randomUUID().slice(0, 12)}`;
   const createdAt = new Date().toISOString();
   const evidence = input.evidence || {};
   const delta = input.reputationDelta ?? 0;
 
-  db.prepare(
+  await db.run(
     `INSERT INTO security_events (
       id, event_type, severity, agent_id, target_agent_id, task_id, subtask_id,
       control_triggered, outcome, description, evidence_json, reputation_delta, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
     id,
     input.eventType,
     input.severity,
@@ -79,7 +78,7 @@ export function recordSecurityEvent(input: {
     createdAt,
   );
 
-  appendAuditLog({
+  await appendAuditLog({
     actorId: input.actorId || input.agentId || 'system:immune',
     eventType: input.eventType,
     targetId: input.targetAgentId || input.taskId || input.agentId || null,
@@ -114,13 +113,13 @@ export function recordSecurityEvent(input: {
   return event;
 }
 
-export function listSecurityEvents(filters?: {
+export async function listSecurityEvents(filters?: {
   agentId?: string;
   taskId?: string;
   eventType?: string;
   limit?: number;
-}): SecurityEvent[] {
-  const db = getDb();
+}): Promise<SecurityEvent[]> {
+  const db = await getDb();
   const clauses: string[] = [];
   const args: Array<string | number> = [];
 
@@ -139,22 +138,28 @@ export function listSecurityEvents(filters?: {
 
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
   const limit = Math.min(Math.max(filters?.limit ?? 100, 1), 300);
-  const rows = db
-    .prepare(`SELECT * FROM security_events ${where} ORDER BY created_at DESC LIMIT ?`)
-    .all(...args, limit) as unknown as SecurityRow[];
+  const rows = await db.all<SecurityRow>(
+    `SELECT * FROM security_events ${where} ORDER BY created_at DESC LIMIT ?`,
+    ...args,
+    limit,
+  );
   return rows.map(rowToSecurityEvent);
 }
 
-export function blockAgentCollaborationEdges(agentId: string): void {
-  const db = getDb();
-  db.prepare(
+export async function blockAgentCollaborationEdges(agentId: string): Promise<void> {
+  const db = await getDb();
+  await db.run(
     `UPDATE collaboration_edges SET blocked = 1, active = 0 WHERE source_id = ? OR target_id = ?`,
-  ).run(agentId, agentId);
+    agentId,
+    agentId,
+  );
 }
 
-export function unblockAgentCollaborationEdges(agentId: string): void {
-  const db = getDb();
-  db.prepare(
+export async function unblockAgentCollaborationEdges(agentId: string): Promise<void> {
+  const db = await getDb();
+  await db.run(
     `UPDATE collaboration_edges SET blocked = 0 WHERE source_id = ? OR target_id = ?`,
-  ).run(agentId, agentId);
+    agentId,
+    agentId,
+  );
 }

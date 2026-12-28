@@ -80,9 +80,11 @@ function instance(master:THREE.Group,staticMesh=false):THREE.Group {
   return out;
 }
 
-function addAsset(parent:THREE.Object3D,assets:CampusAssets,name:AssetName,position:THREE.Vector3,scale=1,angle=0,staticMesh=true){
+function addAsset(parent:THREE.Object3D,assets:CampusAssets,name:AssetName,position:THREE.Vector3,scale:number|THREE.Vector3=1,angle=0,staticMesh=true){
   const master=assets.get(name);if(!master)return null;
-  const obj=instance(master,staticMesh);obj.name=name;obj.position.copy(position);obj.scale.setScalar(scale);obj.rotation.y=angle;parent.add(obj);return obj;
+  const obj=instance(master,staticMesh);obj.name=name;obj.position.copy(position);
+  if(typeof scale==='number')obj.scale.setScalar(scale);else obj.scale.copy(scale);
+  obj.rotation.y=angle;parent.add(obj);return obj;
 }
 const v=(x:number,y:number,z:number)=>new THREE.Vector3(x,y,z);
 export function buildAssetCampus(scene:THREE.Scene,assets:CampusAssets):CampusEnvironment {
@@ -92,20 +94,20 @@ export function buildAssetCampus(scene:THREE.Scene,assets:CampusAssets):CampusEn
   const portalHoverRings = new Map<VisualStationId,THREE.Mesh>();
   const portalSparkles:CampusEnvironment['portalSparkles']=[];
   const floor=.044;
-  // Terrain roots are entirely separate, and the bridge meshes alone span the gaps.
-  addAsset(scene,assets,'island_hq',v(0,0,-1.02));
-  addAsset(scene,assets,'island_specialist',v(-7.4,0,-2.25));
-  addAsset(scene,assets,'island_specialist',v(7.4,0,-2.25));
-  addAsset(scene,assets,'island_specialist',v(5.05,0,4.82),1.05);
-  // Three new satellite islands, hosting REAL registered citizens that were previously hidden.
-  addAsset(scene,assets,'island_specialist',v(-5.05,0,4.82),1.05);
-  addAsset(scene,assets,'island_specialist',v(4.8,0,-7.70),1.03);
-  addAsset(scene,assets,'island_specialist',v(11.0,0,3.82),1.03);
+  // Expanded Paradox HQ island (+71% usable floor area) without enlarging the HQ building or avatars.
+  addAsset(scene,assets,'island_hq',v(0,0,-0.78),v(1.30,1,1.32));
+  addAsset(scene,assets,'island_specialist',v(-8.45,0,-2.15));
+  addAsset(scene,assets,'island_specialist',v(8.45,0,-2.15));
+  addAsset(scene,assets,'island_specialist',v(5.95,0,5.75),1.05);
+  // Three satellite islands hosting the remaining registered citizens.
+  addAsset(scene,assets,'island_specialist',v(-6.00,0,5.75),1.05);
+  addAsset(scene,assets,'island_specialist',v(5.75,0,-8.50),1.03);
+  addAsset(scene,assets,'island_specialist',v(11.95,0,4.75),1.03);
   for (const [id,name,pos] of [
-    ['paradox-hq','paradox_hq',v(0,floor,-3.05)],
-    ['research-lab','research_lab',v(-7.45,floor,-3.34)],
-    ['analytics-center','analytics_center',v(7.45,floor,-3.34)],
-    ['security-lab','security_lab',v(5.05,floor,3.62)],
+    ['paradox-hq','paradox_hq',v(0,floor,-3.55)],
+    ['research-lab','research_lab',v(-8.50,floor,-3.24)],
+    ['analytics-center','analytics_center',v(8.50,floor,-3.24)],
+    ['security-lab','security_lab',v(5.95,floor,4.55)],
   ] as const) {
     const g=new THREE.Group();g.userData.stationId=id;scene.add(g);
     addAsset(g,assets,name,pos,id==='paradox-hq'?1:.91);
@@ -124,58 +126,59 @@ export function buildAssetCampus(scene:THREE.Scene,assets:CampusAssets):CampusEn
     stand.position.set(x, .78,z-.09);g.add(stand);
     stationGroups.set(id,g);return g;
   }
-  const build=satellite('build-island','analytics-center','BUILD STUDIO',-5.05,3.42,'#7BFFB1');
+  const build=satellite('build-island','analytics-center','BUILD STUDIO',-6.00,4.35,'#7BFFB1');
   // Use the supplied studio GLB; the rear sign above is not needed when the GLB is loaded.
   if(assets.has('optional_build_studio')){
     build.children.forEach(o=>o.visible=false);
-    addAsset(build,assets,'optional_build_studio',v(-5.05,floor,3.62),.91);
-  }else addAsset(build,assets,'workstation',v(-5.05,floor,3.62),1.05);
-  const strategy=satellite('strategy-island','research-lab','STRATEGY PLAZA',4.8,-9.00,'#B7ACFF');
-  addAsset(strategy,assets,'collaboration_table',v(4.8,floor,-8.20),.78);
-  addAsset(strategy,assets,'chair',v(3.65,floor,-8.21),.8,Math.PI/2);
-  addAsset(strategy,assets,'chair',v(5.95,floor,-8.21),.8,-Math.PI/2);
-  const audit=satellite('audit-island','security-lab','AUDIT OUTPOST',11.0,2.52,'#FF77BD');
-  addAsset(audit,assets,'workstation',v(10.72,floor,2.85),.88);
-  // An open marked quarantine bay, with real quarantine state still enforced server-side.
+    addAsset(build,assets,'optional_build_studio',v(-6.00,floor,4.55),.91);
+  }else addAsset(build,assets,'workstation',v(-6.00,floor,4.55),1.05);
+  const strategy=satellite('strategy-island','research-lab','STRATEGY PLAZA',5.75,-9.80,'#B7ACFF');
+  addAsset(strategy,assets,'collaboration_table',v(5.75,floor,-9.00),.78);
+  addAsset(strategy,assets,'chair',v(4.60,floor,-9.01),.8,Math.PI/2);
+  addAsset(strategy,assets,'chair',v(6.90,floor,-9.01),.8,-Math.PI/2);
+  const audit=satellite('audit-island','security-lab','AUDIT OUTPOST',11.95,3.45,'#FF77BD');
+  addAsset(audit,assets,'workstation',v(11.67,floor,3.78),.88);
+  // Open marked quarantine bay on Audit Outpost; server enforces actual quarantine access control.
   const zone=new THREE.Mesh(new THREE.RingGeometry(.71,.79,4),new THREE.MeshBasicMaterial({color:'#FF4D6D',side:THREE.DoubleSide}));
-  zone.rotation.x=-Math.PI/2;zone.rotation.z=Math.PI/4;zone.position.set(11.95,.061,4.75);audit.add(zone);
+  zone.rotation.x=-Math.PI/2;zone.rotation.z=Math.PI/4;zone.position.set(12.90,.061,5.68);audit.add(zone);
 
   function bridge(a:THREE.Vector3,b:THREE.Vector3){
     const d=b.clone().sub(a);
     const obj=addAsset(scene,assets,'bridge',a.clone().add(b).multiplyScalar(.5),.93,Math.atan2(d.x,d.z));
     if(obj)obj.scale.z=d.length()/2.54;
   }
-  bridge(v(-5.0,.04,-1.80),v(-3.23,.04,-1.0));
-  bridge(v(3.23,.04,-1.0),v(5.0,.04,-1.8));
-  bridge(v(2.05,.04,1.78),v(3.70,.04,2.68));
-  bridge(v(-2.05,.04,1.78),v(-3.70,.04,2.68));
-  bridge(v(2.64,.04,-3.82),v(3.52,.04,-5.49));
-  bridge(v(7.54,.04,4.15),v(8.55,.04,4.15));
+  bridge(v(-6.05,.04,-1.70),v(-4.22,.04,-0.95));
+  bridge(v(4.22,.04,-0.95),v(6.05,.04,-1.70));
+  bridge(v(2.55,.04,2.75),v(4.45,.04,3.65));
+  bridge(v(-2.55,.04,2.75),v(-4.45,.04,3.65));
+  bridge(v(2.90,.04,-4.45),v(4.25,.04,-6.40));
+  bridge(v(8.42,.04,5.08),v(9.53,.04,5.08));
   for (const [name,pos,scale] of [
-    ['oak_tree',v(-9.25,floor,-3.83),.72],
-    ['sakura_tree',v(9.25,floor,-3.83),.72],
-    ['sakura_tree',v(-2.64,floor,-3.1),.72],
-    ['oak_tree',v(2.64,floor,-3.1),.72],
-    ['sakura_tree',v(6.96,floor,3.5),.65],
-    ['lantern',v(-2.1,floor,.78),.75],
-    ['lantern',v(2.2,floor,.80),.75],
-    ['flower_patch',v(-2.72,floor,1.20),.78],
-    ['flower_patch',v(-9.2,floor,-.45),.7],
-    ['flower_patch',v(9.1,floor,-.5),.7],
-    ['flower_patch',v(7.16,floor,6.0),.65],
-    ['waterfall',v(-2.3,0,1.82),1],
-    ['collaboration_table',v(0,floor,-1.52),.88],
-    ['oak_tree',v(-6.94,floor,3.42),.65],
-    ['sakura_tree',v(-6.80,floor,6.16),.64],
-    ['flower_patch',v(-6.90,floor,5.90),.72],
-    ['lantern',v(-3.18,floor,6.0),.68],
-    ['sakura_tree',v(2.87,floor,-9.10),.63],
-    ['oak_tree',v(6.68,floor,-9.09),.64],
-    ['flower_patch',v(6.68,floor,-6.34),.7],
-    ['lantern',v(6.74,floor,-6.81),.72],
-    ['oak_tree',v(12.83,floor,2.22),.61],
-    ['flower_patch',v(9.20,floor,5.52),.7],
-    ['lantern',v(9.30,floor,3.1),.65],
+    ['oak_tree',v(-10.25,floor,-3.73),.72],
+    ['sakura_tree',v(10.25,floor,-3.73),.72],
+    ['sakura_tree',v(-3.48,floor,-3.65),.72],
+    ['oak_tree',v(3.48,floor,-3.65),.72],
+    ['sakura_tree',v(7.86,floor,4.43),.65],
+    ['lantern',v(-2.25,floor,2.25),.75],
+    ['lantern',v(2.25,floor,2.25),.75],
+    ['flower_patch',v(-3.45,floor,2.05),.74],
+    ['flower_patch',v(3.45,floor,2.05),.74],
+    ['flower_patch',v(-10.20,floor,-.35),.7],
+    ['flower_patch',v(10.15,floor,-.40),.7],
+    ['flower_patch',v(8.06,floor,6.93),.65],
+    ['waterfall',v(-2.95,0,2.98),1],
+    ['collaboration_table',v(0,floor,-1.15),.88],
+    ['oak_tree',v(-7.89,floor,4.35),.65],
+    ['sakura_tree',v(-7.75,floor,7.09),.64],
+    ['flower_patch',v(-7.85,floor,6.83),.72],
+    ['lantern',v(-4.13,floor,6.93),.68],
+    ['sakura_tree',v(3.82,floor,-9.90),.63],
+    ['oak_tree',v(7.63,floor,-9.89),.64],
+    ['flower_patch',v(7.63,floor,-7.14),.7],
+    ['lantern',v(7.69,floor,-7.61),.72],
+    ['oak_tree',v(13.78,floor,3.15),.61],
+    ['flower_patch',v(10.15,floor,6.45),.7],
+    ['lantern',v(10.25,floor,4.03),.65],
   ] as const) addAsset(scene,assets,name,pos,scale);
   for(const id of Object.keys(VISUAL_ISLAND_COORDS) as VisualStationId[]){
     const color=id==='paradox-hq'?'#F7E51C':'#00E5F0';
@@ -200,7 +203,7 @@ export function buildAssetCampus(scene:THREE.Scene,assets:CampusAssets):CampusEn
   }
   const ring=new THREE.Mesh(new THREE.TorusGeometry(.76,.028,8,32),
     new THREE.MeshStandardMaterial({color:'#00E5F0',emissive:'#00E5F0',emissiveIntensity:.50}));
-  ring.rotation.x=-Math.PI/2;ring.position.set(0,.58,-1.52);scene.add(ring);
+  ring.rotation.x=-Math.PI/2;ring.position.set(0,.58,-1.15);scene.add(ring);
   return {stationGroups,portalBeams,portalRings,portalHoverRings,portalSparkles,hqCollabRing:ring};
 }
 const byId:Record<string,AssetName> = {

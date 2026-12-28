@@ -33,6 +33,7 @@ export const config = {
   dbPath: process.env.DB_PATH
     ? path.resolve(ROOT_DIR, process.env.DB_PATH)
     : path.join(ROOT_DIR, 'data', 'trustnet.db'),
+  databaseUrl: process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim() || '',
   sessionSecret:
     process.env.TRUSTNET_SESSION_SECRET ||
     crypto.createHash('sha256').update(`trustnet-local-${ROOT_DIR}`).digest('hex'),
@@ -40,5 +41,6 @@ export const config = {
   llmMode: resolveLlmMode(),
   geminiApiKey: process.env.GEMINI_API_KEY || '',
   openaiApiKey: process.env.OPENAI_API_KEY || '',
-  isProduction: process.env.NODE_ENV === 'production',
+  isServerless: process.env.VERCEL === '1',
+  isProduction: process.env.NODE_ENV === 'production' || process.env.VERCEL === '1',
 };

@@ -1,11 +1,26 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import express from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
 import { config } from './config.js';
 import { getDb } from './db/database.js';
 import { seedDatabaseIfEmpty } from './db/seed.js';
 import { apiRouter } from './api/routes.js';
+
+let initPromise: Promise<void> | null = null;
+
+export function ensureInitialized(): Promise<void> {
+  if (!initPromise) {
+    initPromise = (async () => {
+      await getDb();
+      await seedDatabaseIfEmpty();
+    })().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
+  }
+  return initPromise;
+}
 
 export function createApp() {
   const app = express();
@@ -13,23 +28,38 @@ export function createApp() {
   app.use(cors({ origin: true, credentials: true }));
   app.use(express.json({ limit: '1mb' }));
 
+  app.use('/api', async (_req: Request, _res: Response, next: NextFunction) => {
+    try {
+      await ensureInitialized();
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.use('/api', apiRouter);
 
-  // Serve built frontend in production or when dist exists
+  // Serve built frontend in local/standalone server mode (Vercel serves static CDN assets natively)
   const frontendDist = path.resolve(config.rootDir, 'frontend', 'dist');
-  if (fs.existsSync(frontendDist)) {
+  if (!config.isServerless && fs.existsSync(frontendDist)) {
     app.use(express.static(frontendDist));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(frontendDist, 'index.html'));
     });
   }
 
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('[TrustNet] Unhandled request error:', err);
+    if (res.headersSent) return;
+    const message = err instanceof Error ? err.message : 'Internal server error';
+    res.status(500).json({ error: message });
+  });
+
   return app;
 }
 
 async function startServer() {
-  getDb();
-  await seedDatabaseIfEmpty();
+  await ensureInitialized();
 
   const app = createApp();
   const onListen = () => {

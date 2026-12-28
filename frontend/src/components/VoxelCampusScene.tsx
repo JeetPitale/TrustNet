@@ -82,6 +82,10 @@ function collectCampusPoints(scene: THREE.Scene, expanded=false): THREE.Vector3[
         for (const dy of [0,2.55])
           points.push(station.idlePos.clone().add(new THREE.Vector3(dx,dy,dz)));
   }
+  // Reserve headroom for all HQ collaboration slots on the expanded plaza.
+  for (const hqPt of [new THREE.Vector3(-2.1, 0, -1.2), new THREE.Vector3(2.1, 0, 0.7), new THREE.Vector3(0, 2.55, -2.5)]) {
+    points.push(hqPt);
+  }
   return points;
 }
 
@@ -432,7 +436,8 @@ export const VoxelCampusScene: React.FC<Props> = ({
     const animate = () => {
       rafId = requestAnimationFrame(animate);
       syncCharacters();
-      const dt = Math.min(clock.getDelta(), 0.05);
+      const dt = Math.min(clock.getDelta(), 0.14);
+      const stepAlpha = Math.min(1, 1 - Math.exp(-10 * dt));
       const t = clock.elapsedTime;
       const rm = reducedMotionRef.current;
       const currentList = campusAgentsRef.current;
@@ -456,10 +461,10 @@ export const VoxelCampusScene: React.FC<Props> = ({
           rig.root.position.copy(destTarget);
           motion.phase = 'idle';
         } else if (motion.phase === 'walk-to-portal') {
-          rig.root.position.lerp(motion.originPortal, 0.16);
-          if (rig.root.position.distanceTo(motion.originPortal) < 0.24) {
+          rig.root.position.lerp(motion.originPortal, stepAlpha);
+          if (rig.root.position.distanceTo(motion.originPortal) < 0.28) {
             motion.phase = 'portal-flash';
-            motion.pauseUntil = nowMs + 190;
+            motion.pauseUntil = nowMs + 160;
             portalFlashUntilRef.current.set(motion.fromStation, nowMs + 1200);
             portalFlashUntilRef.current.set(motion.toStation, nowMs + 1400);
             rig.root.position.copy(motion.destPortal);
@@ -470,14 +475,14 @@ export const VoxelCampusScene: React.FC<Props> = ({
             motion.phase = 'walk-to-target';
           }
         } else if (motion.phase === 'walk-to-target') {
-          rig.root.position.lerp(destTarget, 0.16);
-          if (rig.root.position.distanceTo(destTarget) < 0.14) {
+          rig.root.position.lerp(destTarget, stepAlpha);
+          if (rig.root.position.distanceTo(destTarget) < 0.16) {
             rig.root.position.copy(destTarget);
             motion.phase = 'idle';
           }
         } else {
           // Normal state-driven positioning (e.g. Paradox walking between desk and table)
-          rig.root.position.lerp(destTarget, Math.min(1, dt * 6));
+          rig.root.position.lerp(destTarget, Math.min(1, dt * 8));
         }
 
         const stepDist = tmpPrevPos.distanceTo(rig.root.position);
@@ -615,7 +620,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
       renderer.render(scene, camera);
 
       // Projected guided-tour anchors
-      projectAnchor(hqOverlayRef.current, [0, 1.35, -2.15], 210, 145);
+      projectAnchor(hqOverlayRef.current, [0, 1.35, -1.85], 240, 160);
       const hp = ISLAND_COORDS['paradox-hq'].portalPos;
       projectAnchor(portalOverlayRef.current, [hp.x, hp.y + 0.8, hp.z], 105, 105);
     };
@@ -789,6 +794,7 @@ export const VoxelCampusScene: React.FC<Props> = ({
                           </div>
                           <div className="font-mono text-[10px] font-bold">
                             {ag.agentClass} • {ag.workflowState.toUpperCase()}
+                            {expanded ? ` (${visualStationFor(ag, ag.isQuarantined ? 'security-lab' : ag.currentStation, true).replace('-island', '').replace('-', ' ')})` : ''}
                           </div>
                         </div>
                       </div>

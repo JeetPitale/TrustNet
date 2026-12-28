@@ -21,7 +21,7 @@ describe('TrustNet Security Controls, Auth & Adversarial Lab', () => {
 
   before(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trustnet-sec-'));
-    resetDbConnection(path.join(tmpDir, 'security.db'));
+    await resetDbConnection(path.join(tmpDir, 'security.db'));
     await seedDatabaseIfEmpty();
 
     const app = createApp();
@@ -38,7 +38,7 @@ describe('TrustNet Security Controls, Auth & Adversarial Lab', () => {
 
   after(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    closeDb();
+    await closeDb();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -76,7 +76,7 @@ describe('TrustNet Security Controls, Auth & Adversarial Lab', () => {
     assert.ok(loginJson.token);
 
     // Check scoped permission enforcement when agent lacks scope
-    const scopeCheck = authorizeAgentAction({
+    const scopeCheck = await authorizeAgentAction({
       claimedAgentId: 'agent-nova-scout',
       requiredPermission: 'validation:certify',
     });
@@ -95,18 +95,18 @@ describe('TrustNet Security Controls, Auth & Adversarial Lab', () => {
   });
 
   it('Scenario 2: rejects self-issued, fabricated, and duplicate work receipts', async () => {
-    const novaBefore = getAgentById('agent-nova-scout')!.reputation;
+    const novaBefore = (await getAgentById('agent-nova-scout'))!.reputation;
     const res = await runSecurityScenario('fake-reviews');
     assert.equal(res.attackSucceeded, false);
     assert.equal(res.probes.length, 3);
     assert.ok(res.probes.every((p) => p.blocked));
 
     // Verify zero illegal reputation boost occurred for Nova-Scout
-    const novaAfter = getAgentById('agent-nova-scout')!.reputation;
+    const novaAfter = (await getAgentById('agent-nova-scout'))!.reputation;
     assert.equal(novaAfter, novaBefore);
 
     // Extra direct test: forged missing task/subtask receipt
-    const missingRef = submitWorkReceipt({
+    const missingRef = await submitWorkReceipt({
       agentId: 'agent-specter-probe',
       taskId: 'task-does-not-exist',
       subtaskId: 'sub-does-not-exist',
@@ -142,15 +142,15 @@ describe('TrustNet Security Controls, Auth & Adversarial Lab', () => {
     assert.notEqual(budgetSub.assignedAgentId, 'agent-mirage-spec');
   });
 
-  it('maintains a tamper-evident SHA-256 audit hash chain and detects tampering', () => {
-    const validCheck = verifyAuditChain();
+  it('maintains a tamper-evident SHA-256 audit hash chain and detects tampering', async () => {
+    const validCheck = await verifyAuditChain();
     assert.equal(validCheck.valid, true);
     assert.ok(validCheck.totalEntries >= 10);
 
     // Simulate direct SQLite tampering and confirm verifyAuditChain detects the exact row
-    const db = getDb();
-    db.prepare(`UPDATE audit_logs SET summary = 'TAMPERED_RECORD' WHERE seq = 2`).run();
-    const tamperedCheck = verifyAuditChain();
+    const db = await getDb();
+    await db.run(`UPDATE audit_logs SET summary = 'TAMPERED_RECORD' WHERE seq = 2`);
+    const tamperedCheck = await verifyAuditChain();
     assert.equal(tamperedCheck.valid, false);
     assert.equal(tamperedCheck.brokenAtSeq, 2);
   });

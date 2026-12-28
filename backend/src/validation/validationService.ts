@@ -169,14 +169,16 @@ export function validateVerificationOutput(
   );
   if (Math.abs(output.auditedTotal - actualTotal) > 0.01) {
     violations.push(
-      `Verifier auditedTotal ($${output.auditedTotal}) disagrees with line-item sum ($${actualTotal}).`,
+      constraints.taskTemplate === 'proposal-comparison'
+        ? `Verifier score (${output.auditedTotal}/100) disagrees with rubric sum (${actualTotal}/100).`
+        : `Verifier auditedTotal ($${output.auditedTotal}) disagrees with line-item sum ($${actualTotal}).`,
     );
   }
   if (!output.certified) {
     violations.push('Verification agent did not certify the allocation.');
   }
   if (actualTotal > constraints.maxBudget) {
-    violations.push('Cannot certify an over-budget plan.');
+    violations.push('Cannot certify an output exceeding ceiling constraints.');
   }
 
   const passed = violations.length === 0;
@@ -184,7 +186,9 @@ export function validateVerificationOutput(
     passed,
     violations,
     summary: passed
-      ? `Verification certificate confirmed ($${actualTotal.toLocaleString()} / $${constraints.maxBudget.toLocaleString()}).`
+      ? constraints.taskTemplate === 'proposal-comparison'
+        ? `Comparison audit certified (${actualTotal}/100 winning score across ${output.constraintsChecked.length} rules).`
+        : `Verification certificate confirmed ($${actualTotal.toLocaleString()} / $${constraints.maxBudget.toLocaleString()}).`
       : `Verification check failed: ${violations.join(' ')}`,
     metrics: {
       auditedTotal: actualTotal,

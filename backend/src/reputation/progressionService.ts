@@ -180,22 +180,22 @@ export function buildSkillTree(
  * Awards XP strictly from a verified, passed work receipt already persisted in SQLite.
  * Never awards XP for unverified work, message volume, or rejected claims.
  */
-export function awardVerifiedXp(params: {
+export async function awardVerifiedXp(params: {
   agentId: string;
   taskId: string;
   receiptId: string;
   deltaXp: number;
   reason: string;
-}): XpEvent | null {
-  const db = getDb();
+}): Promise<XpEvent | null> {
+  const db = await getDb();
   if (params.deltaXp <= 0) return null;
 
-  const receipt = db
-    .prepare(
-      `SELECT id FROM work_receipts
-       WHERE id = ? AND agent_id = ? AND verified = 1 AND validation_result = 'passed'`,
-    )
-    .get(params.receiptId, params.agentId) as { id: string } | undefined;
+  const receipt = await db.get<{ id: string }>(
+    `SELECT id FROM work_receipts
+     WHERE id = ? AND agent_id = ? AND verified = 1 AND validation_result = 'passed'`,
+    params.receiptId,
+    params.agentId,
+  );
 
   if (!receipt) {
     throw new Error(
@@ -203,17 +203,16 @@ export function awardVerifiedXp(params: {
     );
   }
 
-  const agentRow = db
-    .prepare(`SELECT xp, rank, agent_class, tasks_completed, name FROM agents WHERE id = ?`)
-    .get(params.agentId) as
-    | {
-        xp: number;
-        rank: AgentRank;
-        agent_class: AgentClass;
-        tasks_completed: number;
-        name: string;
-      }
-    | undefined;
+  const agentRow = await db.get<{
+    xp: number;
+    rank: AgentRank;
+    agent_class: AgentClass;
+    tasks_completed: number;
+    name: string;
+  }>(
+    `SELECT xp, rank, agent_class, tasks_completed, name FROM agents WHERE id = ?`,
+    params.agentId,
+  );
   if (!agentRow) return null;
 
   const previousXp = Number(agentRow.xp);
@@ -223,22 +222,27 @@ export function awardVerifiedXp(params: {
   const updatedTree = buildSkillTree(agentRow.agent_class, agentRow.tasks_completed, newXp);
   const now = new Date().toISOString();
 
-  db.prepare(
+  await db.run(
     `UPDATE agents SET xp = ?, rank = ?, skill_tree_json = ?, updated_at = ? WHERE id = ?`,
-  ).run(newXp, newRank, JSON.stringify(updatedTree), now, params.agentId);
+    newXp,
+    newRank,
+    JSON.stringify(updatedTree),
+    now,
+    params.agentId,
+  );
 
-  db.prepare(`UPDATE work_receipts SET xp_awarded = ? WHERE id = ?`).run(
+  await db.run(
+    `UPDATE work_receipts SET xp_awarded = ? WHERE id = ?`,
     Math.round(params.deltaXp),
     params.receiptId,
   );
 
   const id = `xp-${crypto.randomUUID().slice(0, 12)}`;
-  db.prepare(
+  await db.run(
     `INSERT INTO xp_events (
       id, agent_id, task_id, receipt_id, previous_xp, delta_xp, new_xp,
       previous_rank, new_rank, reason, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
     id,
     params.agentId,
     params.taskId,
@@ -252,7 +256,7 @@ export function awardVerifiedXp(params: {
     now,
   );
 
-  appendAuditLog({
+  await appendAuditLog({
     actorId: 'system:progression',
     eventType: previousRank !== newRank ? 'AGENT_RANK_PROMOTED' : 'XP_AWARDED',
     targetId: params.agentId,
@@ -319,30 +323,31 @@ const ACHIEVEMENT_DEFS: Record<
   },
 };
 
-function unlockBadge(params: {
+async function unlockBadge(params: {
   agentId: string;
   badgeKey: AchievementBadgeKey;
   evidenceType: AchievementRecord['evidenceType'];
   evidenceId: string;
   evidenceSummary: string;
   taskId?: string | null;
-}): AchievementRecord | null {
-  const db = getDb();
-  const existing = db
-    .prepare(`SELECT id FROM achievements WHERE agent_id = ? AND badge_key = ?`)
-    .get(params.agentId, params.badgeKey) as { id: string } | undefined;
+}): Promise<AchievementRecord | null> {
+  const db = await getDb();
+  const existing = await db.get<{ id: string }>(
+    `SELECT id FROM achievements WHERE agent_id = ? AND badge_key = ?`,
+    params.agentId,
+    params.badgeKey,
+  );
   if (existing) return null;
 
   const def = ACHIEVEMENT_DEFS[params.badgeKey];
   const id = `ach-${crypto.randomUUID().slice(0, 12)}`;
   const unlockedAt = new Date().toISOString();
 
-  db.prepare(
+  await db.run(
     `INSERT INTO achievements (
       id, agent_id, badge_key, title, description, evidence_type,
       evidence_id, evidence_summary, task_id, unlocked_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
     id,
     params.agentId,
     params.badgeKey,
@@ -355,7 +360,7 @@ function unlockBadge(params: {
     unlockedAt,
   );
 
-  appendAuditLog({
+  await appendAuditLog({
     actorId: 'system:achievements',
     eventType: 'ACHIEVEMENT_UNLOCKED',
     targetId: params.agentId,
@@ -385,40 +390,40 @@ function unlockBadge(params: {
   return rec;
 }
 
-export function evaluateAndUnlockAchievements(params: {
+export async function evaluateAndUnlockAchievements(params: {
   agentId: string;
   taskId?: string | null;
   receiptId?: string | null;
   securityEventId?: string | null;
-}): AchievementRecord[] {
-  const db = getDb();
+}): Promise<AchievementRecord[]> {
+  const db = await getDb();
   const unlocked: AchievementRecord[] = [];
-  const agent = db
-    .prepare(`SELECT id, reputation, agent_class, tasks_failed FROM agents WHERE id = ?`)
-    .get(params.agentId) as
-    | { id: string; reputation: number; agent_class: AgentClass; tasks_failed: number }
-    | undefined;
+  const agent = await db.get<{
+    id: string;
+    reputation: number;
+    agent_class: AgentClass;
+    tasks_failed: number;
+  }>(`SELECT id, reputation, agent_class, tasks_failed FROM agents WHERE id = ?`, params.agentId);
   if (!agent) return unlocked;
 
-  const passedReceipts = db
-    .prepare(
-      `SELECT r.id, r.task_id, r.subtask_id, s.stage, s.previous_agent_id
-       FROM work_receipts r
-       LEFT JOIN subtasks s ON s.id = r.subtask_id
-       WHERE r.agent_id = ? AND r.verified = 1 AND r.validation_result = 'passed'
-       ORDER BY r.created_at DESC`,
-    )
-    .all(params.agentId) as unknown as Array<{
+  const passedReceipts = await db.all<{
     id: string;
     task_id: string;
     subtask_id: string;
     stage: string | null;
     previous_agent_id: string | null;
-  }>;
+  }>(
+    `SELECT r.id, r.task_id, r.subtask_id, s.stage, s.previous_agent_id
+     FROM work_receipts r
+     LEFT JOIN subtasks s ON s.id = r.subtask_id
+     WHERE r.agent_id = ? AND r.verified = 1 AND r.validation_result = 'passed'
+     ORDER BY r.created_at DESC`,
+    params.agentId,
+  );
 
   if (passedReceipts.length >= 1) {
     const first = passedReceipts[0];
-    const b = unlockBadge({
+    const b = await unlockBadge({
       agentId: params.agentId,
       badgeKey: 'first_mission_completed',
       evidenceType: 'receipt',
@@ -430,7 +435,7 @@ export function evaluateAndUnlockAchievements(params: {
   }
 
   if (passedReceipts.length >= 2) {
-    const b = unlockBadge({
+    const b = await unlockBadge({
       agentId: params.agentId,
       badgeKey: 'reliable_teammate',
       evidenceType: 'receipt',
@@ -443,7 +448,7 @@ export function evaluateAndUnlockAchievements(params: {
 
   const budgetReceipt = passedReceipts.find((r) => r.stage === 'budgeting');
   if (budgetReceipt) {
-    const b = unlockBadge({
+    const b = await unlockBadge({
       agentId: params.agentId,
       badgeKey: 'accuracy_specialist',
       evidenceType: 'receipt',
@@ -456,7 +461,7 @@ export function evaluateAndUnlockAchievements(params: {
 
   const rescueReceipt = passedReceipts.find((r) => Boolean(r.previous_agent_id));
   if (rescueReceipt) {
-    const b = unlockBadge({
+    const b = await unlockBadge({
       agentId: params.agentId,
       badgeKey: 'resilient_squad',
       evidenceType: 'receipt',
@@ -468,7 +473,7 @@ export function evaluateAndUnlockAchievements(params: {
   }
 
   if (agent.reputation >= 90 && passedReceipts.length >= 2) {
-    const b = unlockBadge({
+    const b = await unlockBadge({
       agentId: params.agentId,
       badgeKey: 'trusted_collaborator',
       evidenceType: 'receipt',
@@ -480,21 +485,19 @@ export function evaluateAndUnlockAchievements(params: {
   }
 
   // Security Sentinel: awarded to Guardians/validators who certify >=2 work receipts or block bad work/impersonation
-  const issuedValidations = db
-    .prepare(
-      `SELECT id, task_id FROM work_receipts WHERE issuer_id = ? AND verified = 1 ORDER BY created_at DESC`,
-    )
-    .all(params.agentId) as unknown as Array<{ id: string; task_id: string }>;
-  const secInterceptions = db
-    .prepare(
-      `SELECT id, task_id FROM security_events
-       WHERE target_agent_id = ? AND event_type IN ('VALIDATION_FAILED', 'IMPERSONATION_ATTEMPT')
-       ORDER BY created_at DESC`,
-    )
-    .all(params.agentId) as unknown as Array<{ id: string; task_id: string | null }>;
+  const issuedValidations = await db.all<{ id: string; task_id: string }>(
+    `SELECT id, task_id FROM work_receipts WHERE issuer_id = ? AND verified = 1 ORDER BY created_at DESC`,
+    params.agentId,
+  );
+  const secInterceptions = await db.all<{ id: string; task_id: string | null }>(
+    `SELECT id, task_id FROM security_events
+     WHERE target_agent_id = ? AND event_type IN ('VALIDATION_FAILED', 'IMPERSONATION_ATTEMPT')
+     ORDER BY created_at DESC`,
+    params.agentId,
+  );
 
   if (secInterceptions.length >= 1) {
-    const b = unlockBadge({
+    const b = await unlockBadge({
       agentId: params.agentId,
       badgeKey: 'security_sentinel',
       evidenceType: 'security_event',
@@ -504,7 +507,7 @@ export function evaluateAndUnlockAchievements(params: {
     });
     if (b) unlocked.push(b);
   } else if (issuedValidations.length >= 2) {
-    const b = unlockBadge({
+    const b = await unlockBadge({
       agentId: params.agentId,
       badgeKey: 'security_sentinel',
       evidenceType: 'receipt',
@@ -518,11 +521,9 @@ export function evaluateAndUnlockAchievements(params: {
   return unlocked;
 }
 
-export function listAgentAchievements(agentId: string): AchievementRecord[] {
-  const db = getDb();
-  const rows = db
-    .prepare(`SELECT * FROM achievements WHERE agent_id = ? ORDER BY unlocked_at DESC`)
-    .all(agentId) as unknown as Array<{
+export async function listAgentAchievements(agentId: string): Promise<AchievementRecord[]> {
+  const db = await getDb();
+  const rows = await db.all<{
     id: string;
     agent_id: string;
     badge_key: AchievementBadgeKey;
@@ -533,7 +534,7 @@ export function listAgentAchievements(agentId: string): AchievementRecord[] {
     evidence_summary: string;
     task_id: string | null;
     unlocked_at: string;
-  }>;
+  }>(`SELECT * FROM achievements WHERE agent_id = ? ORDER BY unlocked_at DESC`, agentId);
 
   return rows.map((r) => ({
     id: r.id,
@@ -549,11 +550,9 @@ export function listAgentAchievements(agentId: string): AchievementRecord[] {
   }));
 }
 
-export function listXpEvents(agentId: string, limit = 30): XpEvent[] {
-  const db = getDb();
-  const rows = db
-    .prepare(`SELECT * FROM xp_events WHERE agent_id = ? ORDER BY created_at DESC LIMIT ?`)
-    .all(agentId, limit) as unknown as Array<{
+export async function listXpEvents(agentId: string, limit = 30): Promise<XpEvent[]> {
+  const db = await getDb();
+  const rows = await db.all<{
     id: string;
     agent_id: string;
     task_id: string | null;
@@ -565,7 +564,7 @@ export function listXpEvents(agentId: string, limit = 30): XpEvent[] {
     new_rank: AgentRank;
     reason: string;
     created_at: string;
-  }>;
+  }>(`SELECT * FROM xp_events WHERE agent_id = ? ORDER BY created_at DESC LIMIT ?`, agentId, limit);
 
   return rows.map((r) => ({
     id: r.id,

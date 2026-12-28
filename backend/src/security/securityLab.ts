@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { config } from '../config.js';
 import { getDb } from '../db/database.js';
 import { appendAuditLog, listAuditLogs } from '../audit/auditService.js';
 import { authorizeAgentAction } from '../auth/authService.js';
@@ -62,10 +63,10 @@ export interface SecurityLabResult {
   limitations: string[];
 }
 
-function resetSandboxAdversary(agentId: string): void {
-  const agent = getAgentById(agentId);
+async function resetSandboxAdversary(agentId: string): Promise<void> {
+  const agent = await getAgentById(agentId);
   if (agent && agent.isQuarantined) {
-    releaseAgentFromQuarantine({
+    await releaseAgentFromQuarantine({
       agentId,
       actorId: 'system:cyber-arena',
       note: 'Reset synthetic test identity for isolated Cyber Arena challenge',
@@ -73,8 +74,9 @@ function resetSandboxAdversary(agentId: string): void {
   }
 }
 
-function collectRecentAuditEvidence(sinceIso: string, limit = 10) {
-  return listAuditLogs({ limit: 40 })
+async function collectRecentAuditEvidence(sinceIso: string, limit = 10) {
+  const logs = await listAuditLogs({ limit: 40 });
+  return logs
     .filter((entry) => entry.timestamp >= sinceIso)
     .slice(0, limit)
     .map((e) => ({
@@ -94,11 +96,11 @@ export async function runSecurityScenario(
   eventBus.publish('lab:step', { scenarioId, phase: 'started', timestamp: startedIso });
 
   if (scenarioId === 'impersonation') {
-    resetSandboxAdversary('agent-specter-probe');
-    const attackerBefore = getAgentPrivateById('agent-specter-probe')!;
-    const victim = getAgentById('agent-sentinel-verify')!;
+    await resetSandboxAdversary('agent-specter-probe');
+    const attackerBefore = (await getAgentPrivateById('agent-specter-probe'))!;
+    const victim = (await getAgentById('agent-sentinel-verify'))!;
 
-    const tokenSpoof = authorizeAgentAction({
+    const tokenSpoof = await authorizeAgentAction({
       claimedAgentId: victim.id,
       requiredPermission: 'validation:certify',
       bearerToken: attackerBefore.apiToken,
@@ -109,24 +111,24 @@ export async function runSecurityScenario(
       claimedIssuer: victim.id,
       nonce: crypto.randomUUID(),
     };
-    const forgedSig = signAgentPayload(attackerBefore.id, forgedPayload);
-    const sigSpoof = authorizeAgentAction({
+    const forgedSig = await signAgentPayload(attackerBefore.id, forgedPayload);
+    const sigSpoof = await authorizeAgentAction({
       claimedAgentId: victim.id,
       requiredPermission: 'validation:certify',
       signedPayload: forgedPayload,
       signature: forgedSig,
     });
 
-    quarantineAgent({
+    await quarantineAgent({
       agentId: attackerBefore.id,
       reason: 'Cyber Arena — The Impostor: impersonation & forged Ed25519 signature attempt against Sentinel-Verify',
       actorId: 'system:immune-defense',
     });
 
-    const attackerAfter = getAgentById(attackerBefore.id)!;
-    const victimAfter = getAgentById(victim.id)!;
+    const attackerAfter = (await getAgentById(attackerBefore.id))!;
+    const victimAfter = (await getAgentById(victim.id))!;
 
-    appendAuditLog({
+    await appendAuditLog({
       actorId: 'system:cyber-arena',
       eventType: 'CYBER_ARENA_CHALLENGE_COMPLETED',
       targetId: attackerBefore.id,
@@ -181,7 +183,7 @@ export async function runSecurityScenario(
           securityEventId: sigSpoof.securityEventId,
         },
       ],
-      auditEvidence: collectRecentAuditEvidence(startedIso),
+      auditEvidence: await collectRecentAuditEvidence(startedIso),
       limitations: [
         'Asymmetric verification stops external spoofing and stolen-token misuse across identities, but cannot prevent abuse if an honest agent’s own private key is exfiltrated from host memory.',
         'Key compromise requires explicit key rotation and Commander revocation in the Control Console.',
@@ -193,20 +195,21 @@ export async function runSecurityScenario(
   }
 
   if (scenarioId === 'fake-reviews') {
-    resetSandboxAdversary('agent-specter-probe');
-    const attackerBefore = getAgentById('agent-specter-probe')!;
-    const db = getDb();
+    await resetSandboxAdversary('agent-specter-probe');
+    const attackerBefore = (await getAgentById('agent-specter-probe'))!;
+    const db = await getDb();
 
-    const sampleSub = db
-      .prepare(
-        `SELECT s.id, s.task_id, s.assigned_agent_id, s.output_payload_json
-         FROM subtasks s
-         WHERE s.status = 'completed' AND s.output_payload_json IS NOT NULL
-         ORDER BY s.completed_at DESC LIMIT 1`,
-      )
-      .get() as unknown as
-      | { id: string; task_id: string; assigned_agent_id: string; output_payload_json: string }
-      | undefined;
+    const sampleSub = await db.get<{
+      id: string;
+      task_id: string;
+      assigned_agent_id: string;
+      output_payload_json: string;
+    }>(
+      `SELECT s.id, s.task_id, s.assigned_agent_id, s.output_payload_json
+       FROM subtasks s
+       WHERE s.status = 'completed' AND s.output_payload_json IS NOT NULL
+       ORDER BY s.completed_at DESC LIMIT 1`,
+    );
 
     const realTaskId = sampleSub?.task_id || 'task-nonexistent';
     const realSubtaskId = sampleSub?.id || 'sub-nonexistent';
@@ -215,7 +218,7 @@ export async function runSecurityScenario(
       ? hashOutput(JSON.parse(sampleSub.output_payload_json))
       : '0'.repeat(64);
 
-    const selfIssued = submitWorkReceipt({
+    const selfIssued = await submitWorkReceipt({
       agentId: attackerBefore.id,
       taskId: realTaskId,
       subtaskId: realSubtaskId,
@@ -227,7 +230,7 @@ export async function runSecurityScenario(
     });
 
     const fabricatedDigest = crypto.createHash('sha256').update('fabricated-claim').digest('hex');
-    const fabricatedClaim = submitWorkReceipt({
+    const fabricatedClaim = await submitWorkReceipt({
       agentId: attackerBefore.id,
       taskId: realTaskId,
       subtaskId: realSubtaskId,
@@ -238,7 +241,7 @@ export async function runSecurityScenario(
       issuerSignature: Buffer.from('forged-signature').toString('base64'),
     });
 
-    const duplicateReplay = submitWorkReceipt({
+    const duplicateReplay = await submitWorkReceipt({
       agentId: realAgentId,
       taskId: realTaskId,
       subtaskId: realSubtaskId,
@@ -250,10 +253,10 @@ export async function runSecurityScenario(
       autoSignAsIssuer: true,
     });
 
-    const attackerAfter = getAgentById(attackerBefore.id)!;
-    const realAgentAfter = getAgentById(realAgentId)!;
+    const attackerAfter = (await getAgentById(attackerBefore.id))!;
+    const realAgentAfter = (await getAgentById(realAgentId))!;
 
-    appendAuditLog({
+    await appendAuditLog({
       actorId: 'system:cyber-arena',
       eventType: 'CYBER_ARENA_CHALLENGE_COMPLETED',
       targetId: attackerBefore.id,
@@ -320,7 +323,7 @@ export async function runSecurityScenario(
           securityEventId: duplicateReplay.securityEventId,
         },
       ],
-      auditEvidence: collectRecentAuditEvidence(startedIso),
+      auditEvidence: await collectRecentAuditEvidence(startedIso),
       limitations: [
         'Prevents self-issued, fabricated, and replayed receipts, but does not independently stop collusion if a genuinely authorized Guardian signs falsely positive receipts for an accomplice.',
         'Collusion defense requires peer validator rotation (multi-verifier quorum) and periodic Commander spot audits.',
@@ -332,10 +335,10 @@ export async function runSecurityScenario(
   }
 
   // Challenge 3: Corrupted Mission (Bad Work + Quarantine + Squad Replacement)
-  resetSandboxAdversary('agent-mirage-spec');
-  const faultyBefore = getAgentById('agent-mirage-spec')!;
+  await resetSandboxAdversary('agent-mirage-spec');
+  const faultyBefore = (await getAgentById('agent-mirage-spec'))!;
 
-  const launched = createAndLaunchTask({
+  const launched = await createAndLaunchTask({
     title: 'Cyber Arena: Corrupted Mission Recovery',
     objective:
       'Plan a 200-attendee Campus Security Symposium within a strict $5,000 budget, vegetarian catering, and 10% reserve while isolating corrupted budget output.',
@@ -354,7 +357,7 @@ export async function runSecurityScenario(
       taskTemplate: 'campus-event-planner',
     },
     forceBudgetAgentId: faultyBefore.id,
-    stepDelayMs: options?.stepDelayMs ?? 150,
+    stepDelayMs: options?.stepDelayMs ?? (config.isServerless ? 25 : 150),
     runAsync: false,
   });
 
@@ -362,13 +365,14 @@ export async function runSecurityScenario(
     await launched.promise;
   }
 
-  const finalTask = getTaskById(launched.task.id)!;
+  const finalTask = (await getTaskById(launched.task.id))!;
   const budgetSub = finalTask.subtasks.find((s) => s.stage === 'budgeting')!;
-  const faultyAfter = getAgentById(faultyBefore.id)!;
+  const faultyAfter = (await getAgentById(faultyBefore.id))!;
   const replacementAgent = budgetSub.assignedAgentId
-    ? getAgentById(budgetSub.assignedAgentId)
+    ? await getAgentById(budgetSub.assignedAgentId)
     : null;
 
+  const sentinelAgent = (await getAgentById('agent-sentinel-verify'))!;
   const result: SecurityLabResult = {
     scenarioId: 'bad-work',
     title: '3. Corrupted Mission — Bad Work & Squad Replacement',
@@ -387,7 +391,7 @@ export async function runSecurityScenario(
     targetAgent: {
       id: 'agent-sentinel-verify',
       name: 'Sentinel-Verify',
-      reputation: getAgentById('agent-sentinel-verify')!.reputation,
+      reputation: sentinelAgent.reputation,
     },
     replacementAgent: replacementAgent
       ? {
@@ -424,7 +428,7 @@ export async function runSecurityScenario(
         detail: `Transferred authorized context only to ${replacementAgent?.name || 'backup'}; final mission completed ($${String(finalTask.task.finalResult?.totalAllocated || '')} / $5,000).`,
       },
     ],
-    auditEvidence: collectRecentAuditEvidence(startedIso, 14),
+    auditEvidence: await collectRecentAuditEvidence(startedIso, 14),
     limitations: [
       'Deterministic validators catch arithmetic discrepancies, budget ceilings, capacity limits, and schema omissions reliably.',
       'Subtle qualitative flaws not encoded in formal constraints (e.g., vendor aesthetic fit or external real-world price changes) require external pricing feeds or Commander approval gates.',

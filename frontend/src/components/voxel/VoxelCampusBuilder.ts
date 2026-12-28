@@ -31,26 +31,26 @@ export const ISLAND_COORDS: Record<StationId, {
 }> = {
   'paradox-hq': {
     surfaceY: 0,
-    portalPos: new THREE.Vector3(-2.55, 0, 0.95),
-    idlePos: new THREE.Vector3(-0.3, 0, 0.45),
+    portalPos: new THREE.Vector3(-3.28, 0, 1.35),
+    idlePos: new THREE.Vector3(-0.20, 0, 0.72),
     facingAngle: 0.22,
   },
   'research-lab': {
     surfaceY: 0,
-    portalPos: new THREE.Vector3(-5.82, 0, -2.52),
-    idlePos: new THREE.Vector3(-7.38, 0, -0.8),
+    portalPos: new THREE.Vector3(-6.87, 0, -2.42),
+    idlePos: new THREE.Vector3(-8.43, 0, -0.70),
     facingAngle: 0.22,
   },
   'analytics-center': {
     surfaceY: 0,
-    portalPos: new THREE.Vector3(5.75, 0, -2.52),
-    idlePos: new THREE.Vector3(7.37, 0, -0.75),
+    portalPos: new THREE.Vector3(6.80, 0, -2.42),
+    idlePos: new THREE.Vector3(7.92, 0, -0.70),
     facingAngle: 0.22,
   },
   'security-lab': {
     surfaceY: 0,
-    portalPos: new THREE.Vector3(3.45, 0, 5.10),
-    idlePos: new THREE.Vector3(5.20, 0, 5.70),
+    portalPos: new THREE.Vector3(4.35, 0, 6.03),
+    idlePos: new THREE.Vector3(6.10, 0, 6.63),
     facingAngle: 0.22,
   },
 };
@@ -58,9 +58,9 @@ export const ISLAND_COORDS: Record<StationId, {
 // Visual satellite locations do not change backend station IDs or access control.
 export const VISUAL_ISLAND_COORDS: Record<VisualStationId, (typeof ISLAND_COORDS)[StationId]> = {
   ...ISLAND_COORDS,
-  'strategy-island': {surfaceY:0,portalPos:new THREE.Vector3(3.2,0,-6.18),idlePos:new THREE.Vector3(4.08,0,-6.80),facingAngle:.22},
-  'build-island': {surfaceY:0,portalPos:new THREE.Vector3(-3.45,0,5.10),idlePos:new THREE.Vector3(-5.20,0,5.70),facingAngle:.22},
-  'audit-island': {surfaceY:0,portalPos:new THREE.Vector3(9.53,0,4.70),idlePos:new THREE.Vector3(10.95,0,4.92),facingAngle:.22},
+  'strategy-island': {surfaceY:0,portalPos:new THREE.Vector3(4.15,0,-6.98),idlePos:new THREE.Vector3(5.03,0,-7.60),facingAngle:.22},
+  'build-island': {surfaceY:0,portalPos:new THREE.Vector3(-4.40,0,6.03),idlePos:new THREE.Vector3(-6.15,0,6.63),facingAngle:.22},
+  'audit-island': {surfaceY:0,portalPos:new THREE.Vector3(10.48,0,5.63),idlePos:new THREE.Vector3(11.75,0,5.85),facingAngle:.22},
 };
 
 export function visualStationFor(agent: AgentDNA, station: StationId, expanded=false): VisualStationId {
@@ -73,36 +73,50 @@ export function visualStationFor(agent: AgentDNA, station: StationId, expanded=f
   return station;
 }
 
-export const HQ_COLLAB_CENTER = new THREE.Vector3(0, 0, -1.55);
-export const PARADOX_ANALYZING_POS = new THREE.Vector3(0.3, 0, -2.55);
+export const HQ_COLLAB_CENTER = new THREE.Vector3(0, 0, -1.15);
+export const PARADOX_ANALYZING_POS = new THREE.Vector3(0.35, 0, -2.85);
+export const PARADOX_SUPERVISING_POS = new THREE.Vector3(0, 0, -2.28);
 
 export function getHqCollabSlot(agent: AgentDNA, allAgents: AgentDNA[]): THREE.Vector3 {
   const collaborators = allAgents.filter(a => a.id !== 'agent-paradox' &&
     !a.isQuarantined && a.currentStation === 'paradox-hq').map(a => a.id).sort();
   const idx = Math.max(0, collaborators.indexOf(agent.id));
   const slots = [
-    new THREE.Vector3(-1.45, 0, -0.60),
-    new THREE.Vector3(1.55, 0, -0.60),
-    new THREE.Vector3(1.0, 0, 0.65),
+    new THREE.Vector3(-1.90, 0, -1.05),
+    new THREE.Vector3(1.90, 0, -1.05),
+    new THREE.Vector3(-1.35, 0, 0.48),
+    new THREE.Vector3(1.35, 0, 0.48),
   ];
-  return slots[idx % slots.length].clone();
+  if (idx < slots.length) {
+    return slots[idx].clone();
+  }
+  const angle = ((idx - slots.length) / Math.max(1, collaborators.length - slots.length)) * Math.PI * 2;
+  return new THREE.Vector3(Math.cos(angle) * 2.25, 0, -1.05 + Math.sin(angle) * 1.85);
 }
 
 export function getIdleOrQuarantinePosition(agent: AgentDNA, allAgents: AgentDNA[], expanded=false): THREE.Vector3 {
   if (agent.isQuarantined) {
     const quarantined = allAgents.filter(a => a.isQuarantined);
     const idx = Math.max(0, quarantined.findIndex(a => a.id === agent.id));
-    // Dedicated containment pad near the right edge of Security Island.
+    // Dedicated containment pad on Audit Outpost in expanded mode, Security Lab in fallback.
     return expanded
-      ? new THREE.Vector3(11.90 + (idx % 2) * .65, 0, 4.77 - Math.floor(idx / 2) * .9)
-      : new THREE.Vector3(6.75 + (idx % 2) * 0.75, 0, 5.6 - Math.floor(idx / 2) * 0.75);
+      ? new THREE.Vector3(12.85 + (idx % 2) * .65, 0, 5.70 - Math.floor(idx / 2) * .9)
+      : new THREE.Vector3(7.65 + (idx % 2) * 0.75, 0, 6.53 - Math.floor(idx / 2) * 0.75);
   }
   if (agent.id === 'agent-paradox' && agent.workflowState === 'analyzing')
     return PARADOX_ANALYZING_POS.clone();
+  if (agent.id === 'agent-paradox') {
+    const anySummoned = allAgents.some(
+      (a) => a.id !== 'agent-paradox' && !a.isQuarantined && a.currentStation === 'paradox-hq',
+    );
+    if (anySummoned) {
+      return PARADOX_SUPERVISING_POS.clone();
+    }
+  }
   if(expanded){
     // Separate, non-overlapping standing locations for every existing citizen.
-    if(agent.id==='agent-lyra-arch')return new THREE.Vector3(5.52,0,-6.80);
-    if(agent.id==='agent-ledger-prime')return new THREE.Vector3(8.50,0,-.81);
+    if(agent.id==='agent-lyra-arch')return new THREE.Vector3(6.47,0,-7.60);
+    if(agent.id==='agent-ledger-prime')return new THREE.Vector3(9.52,0,-0.72);
     return VISUAL_ISLAND_COORDS[visualStationFor(agent,agent.homeStation,true)].idlePos.clone();
   }
   // Fallback view can still show selected replacement agents without stacking them.
@@ -411,74 +425,74 @@ export function buildCampusEnvironment(scene: THREE.Scene): CampusEnvironment {
     scene.add(g);stationGroups.set(id,g);
   }
 
-  const hq=island('paradox-hq',0,-1.02,6.5,5.7);
-  path(hq,0,.0,5.0,4.35);
-  tree(hq,-2.6,-2.0,true,.67);tree(hq,2.6,-2.0,false,.68);
-  lamp(hq,-2.1,1.9);lamp(hq,2.1,1.9);
+  const hq=island('paradox-hq',0,-0.78,8.45,7.40);
+  path(hq,0,0.15,6.8,5.8);
+  tree(hq,-3.48,-3.1,true,.68);tree(hq,3.48,-3.1,false,.68);
+  lamp(hq,-2.35,2.25);lamp(hq,2.35,2.25);
   // A miniature waterfall on the outer cliff, away from standing space.
   const water=new THREE.MeshStandardMaterial({color:'#2DC6E6',roughness:.28,emissive:'#1084C7',emissiveIntensity:.12});
-  addBlock(hq,.78,.045,.65,-2.65,.028,1.98,water,false,true);
-  addBlock(hq,.76,1.22,.13,-2.65,-.62,2.85,water,false,false);
-  for(let i=0;i<3;i++)addBlock(hq,.16,1.18-i*.12,.14,-2.9+i*.23,-.61,2.92,mat(i%2?'#30B8DF':'#6BD8EA'),false,false);
-  addBlock(hq,.87,.10,.28,-2.65,-1.20,2.95,mat('#A9F3F4'),false,false);
+  addBlock(hq,.78,.045,.65,-2.95,.028,2.85,water,false,true);
+  addBlock(hq,.76,1.22,.13,-2.95,-.62,3.70,water,false,false);
+  for(let i=0;i<3;i++)addBlock(hq,.16,1.18-i*.12,.14,-3.2+i*.23,-.61,3.77,mat(i%2?'#30B8DF':'#6BD8EA'),false,false);
+  addBlock(hq,.87,.10,.28,-2.95,-1.20,3.80,mat('#A9F3F4'),false,false);
   const HQ=new THREE.Group();HQ.userData.stationId='paradox-hq';
   const gray='#6C788D', hdark='#404E65', yellow='#F5DE27';
-  // Command centre is open front: tall stepped tower behind the characters.
-  b(HQ,4.4,.15,1.4,0,.075,-3.0,'#A8B4C4');
-  b(HQ,4.3,1.62,.25,0,.81,-3.60,gray);
-  for(let i=0;i<5;i++)b(HQ,.12,1.48,.12,-1.72+i*.86,.76,-3.44,'#8696AA');
-  b(HQ,.42,1.86,.34,-2.02,.93,-3.2,hdark);
-  b(HQ,.42,1.86,.34,2.02,.93,-3.2,hdark);
+  // Command centre anchored toward the north of the expanded island; plaza opens south.
+  b(HQ,4.4,.15,1.4,0,.075,-3.50,'#A8B4C4');
+  b(HQ,4.3,1.62,.25,0,.81,-4.10,gray);
+  for(let i=0;i<5;i++)b(HQ,.12,1.48,.12,-1.72+i*.86,.76,-3.94,'#8696AA');
+  b(HQ,.42,1.86,.34,-2.02,.93,-3.7,hdark);
+  b(HQ,.42,1.86,.34,2.02,.93,-3.7,hdark);
   for(const a of [-1,1]){
-    b(HQ,.58,.16,.48,a*2.02,.19,-3.15,'#A1AEC4');
-    b(HQ,.58,.14,.48,a*2.02,1.87,-3.15,'#A1AEC4');
-    b(HQ,.52,.44,.48,a*1.78,2.02,-3.50,'#536780');
-    b(HQ,.64,.13,.62,a*1.78,2.30,-3.50,yellow);
-    b(HQ,.22,.54,.11,a*2.02,1.14,-2.99,'#19BFCE');
+    b(HQ,.58,.16,.48,a*2.02,.19,-3.65,'#A1AEC4');
+    b(HQ,.58,.14,.48,a*2.02,1.87,-3.65,'#A1AEC4');
+    b(HQ,.52,.44,.48,a*1.78,2.02,-4.00,'#536780');
+    b(HQ,.64,.13,.62,a*1.78,2.30,-4.00,yellow);
+    b(HQ,.22,.54,.11,a*2.02,1.14,-3.49,'#19BFCE');
   }
-  b(HQ,2.55,1.15,.72,0,2.16,-3.55,gray);
-  b(HQ,2.78,.15,.85,0,2.78,-3.55,yellow);
-  b(HQ,2.36,.11,.70,0,2.91,-3.55,'#BFC8D5');
-  b(HQ,.11,.51,.11,-.9,3.21,-3.55,hdark);
-  b(HQ,.20,.12,.20,-.9,3.51,-3.55,yellow);
+  b(HQ,2.55,1.15,.72,0,2.16,-4.05,gray);
+  b(HQ,2.78,.15,.85,0,2.78,-4.05,yellow);
+  b(HQ,2.36,.11,.70,0,2.91,-4.05,'#BFC8D5');
+  b(HQ,.11,.51,.11,-.9,3.21,-4.05,hdark);
+  b(HQ,.20,.12,.20,-.9,3.51,-4.05,yellow);
   const logo=new THREE.Mesh(new THREE.BoxGeometry(.64,.64,.10),new THREE.MeshBasicMaterial({map:createLogoPlaqueTexture()}));
-  logo.scale.setScalar(.82);logo.position.set(0,2.44,-3.10);HQ.add(logo);
-  sign(HQ,'PARADOX HQ','#F5FF00','cube',0,1.90,-3.05,2.78);
-  screen(HQ,'hq',-1.31,.97,-3.38,1.06,.16);
-  screen(HQ,'hq',0,.97,-3.37,1.06);
-  screen(HQ,'analytics',1.31,.97,-3.38,1.06,-.16);
-  desk(HQ,0,-3.02,2.2);
-  // Open-legged low table, positioned behind the four standing collaboration slots.
+  logo.scale.setScalar(.82);logo.position.set(0,2.44,-3.60);HQ.add(logo);
+  sign(HQ,'PARADOX HQ','#F5FF00','cube',0,1.90,-3.55,2.78);
+  screen(HQ,'hq',-1.31,.97,-3.88,1.06,.16);
+  screen(HQ,'hq',0,.97,-3.87,1.06);
+  screen(HQ,'analytics',1.31,.97,-3.88,1.06,-.16);
+  desk(HQ,0,-3.52,2.2);
+  // Open-legged low table centered in the expanded collaboration plaza.
   const collabTop=new THREE.Mesh(new THREE.CylinderGeometry(.81,.81,.11,24),mat('#B6C1D0'));
-  collabTop.position.set(0,.49,-1.55);collabTop.castShadow=true;HQ.add(collabTop);
+  collabTop.position.set(0,.49,-1.15);collabTop.castShadow=true;HQ.add(collabTop);
   for(let i=0;i<4;i++){
-    const a=i*Math.PI/2+Math.PI/4;b(HQ,.13,.44,.13,Math.cos(a)*.57,.22,-1.55+Math.sin(a)*.57,hdark);
+    const a=i*Math.PI/2+Math.PI/4;b(HQ,.13,.44,.13,Math.cos(a)*.57,.22,-1.15+Math.sin(a)*.57,hdark);
   }
   const hqCollabRing=new THREE.Mesh(new THREE.TorusGeometry(.81,.033,8,32),new THREE.MeshStandardMaterial({color:'#00E5F0',emissive:'#00E5F0',emissiveIntensity:.55}));
-  hqCollabRing.rotation.x=-Math.PI/2;hqCollabRing.position.set(0,.55,-1.55);HQ.add(hqCollabRing);
-  b(HQ,.34,.03,.24,0,.58,-1.55,'#1D2939');
-  b(HQ,.34,.23,.035,0,.70,-1.67,'#33AACE');
+  hqCollabRing.rotation.x=-Math.PI/2;hqCollabRing.position.set(0,.55,-1.15);HQ.add(hqCollabRing);
+  b(HQ,.34,.03,.24,0,.58,-1.15,'#1D2939');
+  b(HQ,.34,.23,.035,0,.70,-1.27,'#33AACE');
   scene.add(HQ);stationGroups.set('paradox-hq',HQ);
 
-  const research=island('research-lab',-7.40,-2.25,4.8,4.4);
+  const research=island('research-lab',-8.45,-2.15,4.8,4.4);
   path(research,.10,.25,3.9,3.25);tree(research,-1.75,-1.6,false,.68);
   lamp(research,-1.55,1.56);
-  station('research-lab',-7.55,-3.35,'#41C8DD','#237B91','RESEARCH LAB','dna','microscope');
+  station('research-lab',-8.55,-3.25,'#41C8DD','#237B91','RESEARCH LAB','dna','microscope');
 
-  const analytics=island('analytics-center',7.40,-2.25,4.8,4.4);
+  const analytics=island('analytics-center',8.45,-2.15,4.8,4.4);
   path(analytics,-.10,.25,3.9,3.25);tree(analytics,1.75,-1.6,true,.68);
   lamp(analytics,1.55,1.56);
-  station('analytics-center',7.55,-3.35,'#FFDA36','#B68D22','ANALYTICS','analytics','chart');
+  station('analytics-center',8.55,-3.25,'#FFDA36','#B68D22','ANALYTICS','analytics','chart');
 
-  const security=island('security-lab',5.05,4.82,5.1,4.25);
+  const security=island('security-lab',5.95,5.75,5.1,4.25);
   path(security,0,.15,4.25,3.25);tree(security,1.80,-1.48,true,.63);
   lamp(security,-1.68,1.55);
-  station('security-lab',5.08,3.65,'#F78CB8','#B84D83','SECURITY LAB','security','shield');
+  station('security-lab',5.98,4.58,'#F78CB8','#B84D83','SECURITY LAB','security','shield');
 
-  // Connections end exactly at platform edges, with air gaps still visible.
-  bridge(new THREE.Vector3(-5.02,0,-1.80),new THREE.Vector3(-3.24,0,-1.0));
-  bridge(new THREE.Vector3(3.24,0,-1.0),new THREE.Vector3(5.02,0,-1.80));
-  bridge(new THREE.Vector3(2.05,0,1.82),new THREE.Vector3(3.70,0,2.71));
+  // Connections end cleanly at expanded platform edges, with air gaps still visible.
+  bridge(new THREE.Vector3(-6.05,0,-1.70),new THREE.Vector3(-4.22,0,-0.95));
+  bridge(new THREE.Vector3(4.22,0,-0.95),new THREE.Vector3(6.05,0,-1.70));
+  bridge(new THREE.Vector3(2.55,0,2.75),new THREE.Vector3(4.45,0,3.65));
   portal('paradox-hq','#F7E51C');portal('research-lab','#00E5F0');portal('analytics-center','#00E5F0');portal('security-lab','#00E5F0');
 
   return {stationGroups,portalBeams,portalRings,portalHoverRings,portalSparkles,hqCollabRing};

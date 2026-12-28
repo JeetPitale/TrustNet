@@ -99,9 +99,20 @@ export function App() {
   });
 
   // Ask Paradox composer state
-  const [askPrompt, setAskPrompt] = useState('Plan a campus event within a $5,000 fixed budget for 200 attendees');
+  const [askPrompt, setAskPrompt] = useState('');
   const [askInjectFault, setAskInjectFault] = useState(false);
   const [asking, setAsking] = useState(false);
+  const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
+  const [paradoxReply, setParadoxReply] = useState<{
+    intent: 'greeting' | 'unsupported';
+    prompt: string;
+    title: string;
+    reply: string;
+    supportedExamples: string[];
+    executionMode: string;
+  } | null>(null);
+  const [backendOffline, setBackendOffline] = useState(false);
+  const askSeqRef = useRef(0);
 
   // Modals & 3D interaction state
   const [passportAgentId, setPassportAgentId] = useState<string | null>(null);
@@ -153,8 +164,10 @@ export function App() {
         if (nextId) void refreshTaskDetail(nextId);
         return nextId;
       });
+      setBackendOffline(false);
       setErrorMsg(null);
     } catch (err) {
+      setBackendOffline(true);
       setErrorMsg((err as Error).message);
     } finally {
       setLoading(false);
@@ -230,11 +243,22 @@ export function App() {
     [agents],
   );
 
-  const activeTask = activeTaskDetail?.task || tasks[0] || null;
-  const activeSubtasks = activeTaskDetail?.subtasks || [];
+  const activeTask =
+    !pendingPrompt && !paradoxReply ? activeTaskDetail?.task || tasks[0] || null : null;
+  const activeSubtasks =
+    !pendingPrompt && !paradoxReply ? activeTaskDetail?.subtasks || [] : [];
   const isMissionRunning = Boolean(
     activeTask && ['forming_team', 'running', 'paused', 'awaiting_approval'].includes(activeTask.status),
   );
+
+  // Adaptive polling keeps state synced across both local SSE and stateless serverless deployments.
+  useEffect(() => {
+    const intervalMs = isMissionRunning || asking || backendOffline ? 750 : 12000;
+    const timer = setInterval(() => {
+      void refreshAll();
+    }, intervalMs);
+    return () => clearInterval(timer);
+  }, [isMissionRunning, asking, backendOffline, refreshAll]);
 
   // Build Mission Squad list: Paradox (Coordinator) + 3 specialist agents
   const missionSquad = useMemo(() => {
@@ -270,24 +294,52 @@ export function App() {
 
   const handleAskParadox = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (tourOpen || !askPrompt.trim()) return;
+    if (tourOpen) return;
+    const trimmed = askPrompt.trim();
+    if (!trimmed) {
+      setErrorMsg('Please enter a prompt or mission for Paradox.');
+      return;
+    }
+    const reqId = ++askSeqRef.current;
     setAsking(true);
     setErrorMsg(null);
+    setParadoxReply(null);
+    setBriefingExpanded(false);
+    setPendingPrompt(trimmed);
+    setActiveTab('world');
     try {
       const res = await api.askParadox({
-        prompt: askPrompt.trim(),
+        prompt: trimmed,
         injectFaultScenario: askInjectFault,
-        stepDelayMs: 900,
+        stepDelayMs: 700,
       });
+      if (reqId !== askSeqRef.current) return;
+      if (res.kind === 'response') {
+        setParadoxReply({
+          intent: res.intent,
+          prompt: res.prompt,
+          title: res.title,
+          reply: res.reply,
+          supportedExamples: res.supportedExamples,
+          executionMode: res.executionMode,
+        });
+        setAskPrompt('');
+        return;
+      }
       setSelectedTaskId(res.task.id);
       setActiveTaskDetail(res);
       setBriefingExpanded(true);
-      setActiveTab('world');
+      setAskPrompt('');
       void refreshAll();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      if (reqId === askSeqRef.current) {
+        setErrorMsg((err as Error).message);
+      }
     } finally {
-      setAsking(false);
+      if (reqId === askSeqRef.current) {
+        setAsking(false);
+        setPendingPrompt(null);
+      }
     }
   };
 
@@ -452,21 +504,33 @@ export function App() {
             </div>
           </button>
 
-          {/* Active Mission Pill + XP + Bell + Commander Gear */}
+          {/* Active Mission / Direct Reply Pill + XP + Bell + Commander Gear */}
           <div className="flex flex-wrap items-center gap-2">
-            {activeTask && (
+            {(pendingPrompt || paradoxReply || activeTask) && (
               <button
                 onClick={() => {
-                  setMissionSubView('room');
-                  setActiveTab('missions');
+                  if (activeTask) {
+                    setMissionSubView('room');
+                    setActiveTab('missions');
+                  } else {
+                    setActiveTab('world');
+                  }
                 }}
                 className="hidden border-2 border-[#0A0A0A] bg-[#FFFDF4] px-3 py-1 text-left shadow-[2px_2px_0px_#0A0A0A] md:block"
               >
-                <div className="inline-block bg-[#7BFFB1] px-1.5 font-mono text-[9px] font-extrabold uppercase">
-                  ACTIVE MISSION
+                <div
+                  className={`inline-block px-1.5 font-mono text-[9px] font-extrabold uppercase ${
+                    paradoxReply ? 'bg-[#F5FF00]' : pendingPrompt ? 'bg-[#00E5F0]' : 'bg-[#7BFFB1]'
+                  }`}
+                >
+                  {pendingPrompt
+                    ? 'DISPATCHING'
+                    : paradoxReply
+                      ? `PARADOX ${paradoxReply.intent.toUpperCase()}`
+                      : 'ACTIVE MISSION'}
                 </div>
                 <div className="max-w-[210px] truncate font-mono text-xs font-bold text-[#0A0A0A]">
-                  ● {activeTask.title}
+                  ● {pendingPrompt || paradoxReply?.prompt || activeTask?.title}
                 </div>
               </button>
             )}
@@ -575,6 +639,12 @@ export function App() {
 
       {/* MAIN CONTENT */}
       <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 py-2 sm:px-4">
+        {backendOffline && (
+          <div className="nb-card mb-3 flex items-center justify-between bg-[#F5FF00] px-4 py-2 font-mono text-xs font-extrabold uppercase text-[#0A0A0A]">
+            <span>CONNECTION LOST // BACKEND API OFFLINE — RETRYING AUTOMATICALLY...</span>
+          </div>
+        )}
+
         {errorMsg && (
           <div className="nb-card mb-4 flex items-center justify-between bg-[#FF77BD] px-4 py-2.5 font-mono text-xs font-bold">
             <span>{errorMsg}</span>
@@ -657,65 +727,143 @@ export function App() {
                           </div>
                         </div>
                       )}
+                      {/* Floating Paradox Direct Reply / Dispatching Card (visible immediately above fold) */}
+                      {(pendingPrompt || paradoxReply) && (
+                        <div className="nb-card absolute bottom-12 left-3 right-3 z-20 max-w-xl overflow-hidden bg-[#FFFDF4]/95">
+                          {pendingPrompt ? (
+                            <div className="bg-[#00E5F0] px-3 py-2 font-mono text-xs font-extrabold uppercase text-[#0A0A0A]">
+                              PARADOX ANALYZING &amp; VALIDATING REQUEST: &ldquo;{pendingPrompt}&rdquo;...
+                            </div>
+                          ) : (
+                            paradoxReply && (
+                              <>
+                                <div className="flex flex-wrap items-center justify-between gap-2 border-b-[2px] border-[#0A0A0A] bg-[#F5FF00] px-3 py-1.5 font-mono text-[11px] font-extrabold uppercase">
+                                  <div className="flex items-center gap-2">
+                                    <TrustNetLogo size={16} />
+                                    <span>{paradoxReply.title}</span>
+                                    <span className="border border-[#0A0A0A] bg-[#FFFDF4] px-1.5 py-0.5 text-[10px]">
+                                      {paradoxReply.executionMode}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setParadoxReply(null)}
+                                    className="nb-btn-sm bg-[#FFFDF4] px-2 py-0.5 text-[10px]"
+                                  >
+                                    DISMISS
+                                  </button>
+                                </div>
+                                <div className="space-y-2 p-3">
+                                  <div className="font-mono text-[11px] font-bold text-[#0A0A0A]/75">
+                                    INPUT: &ldquo;{paradoxReply.prompt}&rdquo;
+                                  </div>
+                                  <p className="text-xs font-semibold text-[#0A0A0A]">
+                                    {paradoxReply.reply}
+                                  </p>
+                                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                    {paradoxReply.supportedExamples.map((ex) => (
+                                      <button
+                                        key={ex}
+                                        type="button"
+                                        onClick={() => setAskPrompt(ex)}
+                                        className="nb-btn-sm bg-[#FAF8E6] px-2 py-0.5 text-left font-mono text-[10px] font-bold hover:bg-[#00E5F0]"
+                                      >
+                                        TRY: {ex}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              </>
+                            )
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     {/* Compact / Expandable Paradox Final Result Bar */}
-                    {activeTask?.finalResult && activeTask.status === 'completed' && (
+                    {!pendingPrompt && !paradoxReply && activeTask?.finalResult && activeTask.status === 'completed' && (
                       <div className="nb-card overflow-hidden bg-[#FFFDF4]">
-                        <div
-                          className={`flex flex-wrap items-center justify-between gap-2 bg-[#7BFFB1] px-3 py-1 font-mono text-[11px] font-extrabold uppercase ${
-                            briefingExpanded ? 'border-b-[2px] border-[#0A0A0A]' : ''
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => setBriefingExpanded((v) => !v)}
-                            className="flex items-center gap-2 text-left hover:underline"
-                          >
-                            <TrustNetLogo size={16} />
-                            <span>PARADOX BRIEFING // VERIFIED FINAL PLAN</span>
-                            <span className="border border-[#0A0A0A] bg-[#F5FF00] px-1.5 py-0.5 text-[10px]">
-                              ${Number(activeTask.finalResult.totalAllocated || 0).toLocaleString()} / $
-                              {Number(activeTask.finalResult.maxBudget || 0).toLocaleString()}
-                            </span>
-                          </button>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setBriefingExpanded((v) => !v)}
-                              className="nb-btn-sm bg-[#FFFDF4] px-2 py-0.5 text-[10px]"
-                            >
-                              {briefingExpanded ? 'HIDE DETAILS' : 'VIEW BRIEFING'}
-                            </button>
-                            <button
-                              onClick={() => {
-                                setMissionSubView('room');
-                                setActiveTab('missions');
-                              }}
-                              className="nb-btn-sm bg-[#FFFDF4] px-2 py-0.5 text-[10px]"
-                            >
-                              FULL REPORT →
-                            </button>
-                          </div>
-                        </div>
-                        {briefingExpanded && (
-                          <div className="p-3">
-                            <p className="text-xs font-semibold text-[#0A0A0A] sm:text-sm">
-                              {activeTask.paradoxSummary || String(activeTask.finalResult.conclusion || '')}
-                            </p>
-                            <div className="mt-2 flex flex-wrap gap-2 font-mono text-[11px] font-bold">
-                              <span className="border-2 border-[#0A0A0A] bg-[#F5FF00] px-2 py-0.5">
-                                ALLOCATED: ${Number(activeTask.finalResult.totalAllocated || 0).toLocaleString()}
-                              </span>
-                              <span className="border-2 border-[#0A0A0A] bg-[#00E5F0] px-2 py-0.5">
-                                CAP: ${Number(activeTask.finalResult.maxBudget || 0).toLocaleString()}
-                              </span>
-                              <span className="border-2 border-[#0A0A0A] bg-[#7BFFB1] px-2 py-0.5">
-                                RESERVE: ${Number(activeTask.finalResult.contingencyReserve || 0).toLocaleString()}
-                              </span>
-                            </div>
-                          </div>
-                        )}
+                        {(() => {
+                          const fr = activeTask.finalResult as Record<string, unknown>;
+                          const isComparison = fr.resultType === 'comparison';
+                          return (
+                            <>
+                              <div
+                                className={`flex flex-wrap items-center justify-between gap-2 bg-[#7BFFB1] px-3 py-1 font-mono text-[11px] font-extrabold uppercase ${
+                                  briefingExpanded ? 'border-b-[2px] border-[#0A0A0A]' : ''
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => setBriefingExpanded((v) => !v)}
+                                  className="flex items-center gap-2 text-left hover:underline"
+                                >
+                                  <TrustNetLogo size={16} />
+                                  <span>
+                                    {isComparison
+                                      ? 'PARADOX BRIEFING // VERIFIED COMPARISON'
+                                      : 'PARADOX BRIEFING // VERIFIED FINAL PLAN'}
+                                  </span>
+                                  <span className="border border-[#0A0A0A] bg-[#F5FF00] px-1.5 py-0.5 text-[10px]">
+                                    {isComparison
+                                      ? `${Number(fr.winnerScore || fr.totalAllocated || 0)} / 100 PTS`
+                                      : `$${Number(fr.totalAllocated || 0).toLocaleString()} / $${Number(fr.maxBudget || 0).toLocaleString()}`}
+                                  </span>
+                                </button>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setBriefingExpanded((v) => !v)}
+                                    className="nb-btn-sm bg-[#FFFDF4] px-2 py-0.5 text-[10px]"
+                                  >
+                                    {briefingExpanded ? 'HIDE DETAILS' : 'VIEW BRIEFING'}
+                                  </button>
+                                  <button
+                                    onClick={() => {
+                                      setMissionSubView('room');
+                                      setActiveTab('missions');
+                                    }}
+                                    className="nb-btn-sm bg-[#FFFDF4] px-2 py-0.5 text-[10px]"
+                                  >
+                                    FULL REPORT →
+                                  </button>
+                                </div>
+                              </div>
+                              {briefingExpanded && (
+                                <div className="p-3">
+                                  <p className="text-xs font-semibold text-[#0A0A0A] sm:text-sm">
+                                    {activeTask.paradoxSummary || String(fr.conclusion || '')}
+                                  </p>
+                                  {isComparison ? (
+                                    <div className="mt-2 flex flex-wrap gap-2 font-mono text-[11px] font-bold">
+                                      <span className="border-2 border-[#0A0A0A] bg-[#F5FF00] px-2 py-0.5">
+                                        WINNER: {String(fr.winningProposalName || '')} ({Number(fr.winnerScore || 0)}/100)
+                                      </span>
+                                      <span className="border-2 border-[#0A0A0A] bg-[#00E5F0] px-2 py-0.5">
+                                        RUNNER-UP: {Number(fr.runnerUpScore || 0)}/100
+                                      </span>
+                                      <span className="border-2 border-[#0A0A0A] bg-[#7BFFB1] px-2 py-0.5">
+                                        CRITERION: {String(fr.criterionLabel || '')}
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <div className="mt-2 flex flex-wrap gap-2 font-mono text-[11px] font-bold">
+                                      <span className="border-2 border-[#0A0A0A] bg-[#F5FF00] px-2 py-0.5">
+                                        ALLOCATED: ${Number(fr.totalAllocated || 0).toLocaleString()}
+                                      </span>
+                                      <span className="border-2 border-[#0A0A0A] bg-[#00E5F0] px-2 py-0.5">
+                                        CAP: ${Number(fr.maxBudget || 0).toLocaleString()}
+                                      </span>
+                                      <span className="border-2 border-[#0A0A0A] bg-[#7BFFB1] px-2 py-0.5">
+                                        RESERVE: ${Number(fr.contingencyReserve || 0).toLocaleString()}
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
                     )}
                   </div>
@@ -906,12 +1054,14 @@ export function App() {
                   <MissionBoard
                     tasks={tasks}
                     onMissionStarted={(detail) => {
+                      setParadoxReply(null);
                       setSelectedTaskId(detail.task.id);
                       setActiveTaskDetail(detail);
                       setMissionSubView('room');
                       void refreshAll();
                     }}
                     onInspectMission={(taskId) => {
+                      setParadoxReply(null);
                       setSelectedTaskId(taskId);
                       setMissionSubView('room');
                     }}
@@ -924,8 +1074,12 @@ export function App() {
                     selectedTaskId={selectedTaskId}
                     autoReplaySignal={autoReplaySignal}
                     supervisorAuthenticated={sessionInfo.authenticated}
-                    onSelectTask={(id) => setSelectedTaskId(id)}
+                    onSelectTask={(id) => {
+                      setParadoxReply(null);
+                      setSelectedTaskId(id);
+                    }}
                     onTaskUpdated={(detail) => {
+                      setParadoxReply(null);
                       setSelectedTaskId(detail.task.id);
                       setActiveTaskDetail(detail);
                       void refreshAll();
@@ -1023,7 +1177,7 @@ export function App() {
               type="text"
               value={askPrompt}
               onChange={(e) => setAskPrompt(e.target.value)}
-              placeholder="Plan a campus event within a fixed budget..."
+              placeholder="Ask Paradox (e.g. Plan a campus event for 200 attendees within $5,000, or compare proposals)"
               aria-label="Ask Paradox mission prompt"
               className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs font-bold text-[#0A0A0A] placeholder:text-[#0A0A0A]/45 focus:outline-none sm:text-sm"
             />

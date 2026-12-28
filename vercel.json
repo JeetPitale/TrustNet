@@ -1,0 +1,17 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "npm run build",
+  "outputDirectory": "frontend/dist",
+  "regions": ["iad1"],
+  "functions": {
+    "api/[...route].mjs": {
+      "maxDuration": 60,
+      "excludeFiles": "{frontend,tests,data,scripts,3D_Model,.git}/**"
+    }
+  },
+  "rewrites": [
+    { "source": "/api", "destination": "/api/[...route]" },
+    { "source": "/((?!api(?:/|$)|3D_Model/|assets/|favicon|icon-|manifest).*)", "destination": "/index.html" }
+  ]
+}

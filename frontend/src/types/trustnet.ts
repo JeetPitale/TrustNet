@@ -118,10 +118,13 @@ export interface TaskConstraints {
   dietaryRequirements: string[];
   requireHumanApproval: boolean;
   injectFaultScenario?: boolean;
+  comparisonProposals?: [string, string];
+  comparisonCriteria?: string[];
   taskTemplate:
     | 'campus-event-planner'
     | 'cloud-cost-optimization'
     | 'vendor-security-triage'
+    | 'proposal-comparison'
     | 'custom';
 }
 

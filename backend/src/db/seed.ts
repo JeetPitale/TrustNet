@@ -4,14 +4,32 @@ import { appendAuditLog } from '../audit/auditService.js';
 import { createAndLaunchTask } from '../orchestration/orchestrator.js';
 
 export async function seedDatabaseIfEmpty(): Promise<void> {
-  const db = getDb();
-  const countRow = db.prepare('SELECT COUNT(*) as count FROM agents').get() as { count: number };
-  if (countRow.count > 0) {
+  const db = await getDb();
+  const countRow = await db.get<{ count: number | string }>('SELECT COUNT(*) as count FROM agents');
+  if (Number(countRow?.count ?? 0) > 0) {
     return;
   }
 
-  // Register Paradox (Personal AI Coordinator) + 10 specialist & red-team citizens
-  registerAgent({
+  const lockOwner = `seed-${process.pid}-${Date.now()}`;
+  const lockInfo = await db.run(
+    `INSERT INTO system_locks (lock_key, owner, acquired_at) VALUES ('initial_seed', ?, ?) ON CONFLICT (lock_key) DO NOTHING`,
+    lockOwner,
+    new Date().toISOString(),
+  );
+  if ((lockInfo.changes ?? 0) === 0) {
+    for (let i = 0; i < 20; i += 1) {
+      await new Promise((r) => setTimeout(r, 250));
+      const check = await db.get<{ count: number | string }>('SELECT COUNT(*) as count FROM agents');
+      if (Number(check?.count ?? 0) >= 11) {
+        return;
+      }
+    }
+    return;
+  }
+
+  try {
+    // Register Paradox (Personal AI Coordinator) + 10 specialist & red-team citizens
+  await registerAgent({
     id: 'agent-paradox',
     name: 'Paradox',
     handle: 'paradox',
@@ -28,7 +46,7 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
     actorId: 'system:seed',
   });
 
-  registerAgent({
+  await registerAgent({
     id: 'agent-nova-scout',
     name: 'Nova-Scout',
     handle: 'nova-scout',
@@ -44,7 +62,7 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
     actorId: 'system:seed',
   });
 
-  registerAgent({
+  await registerAgent({
     id: 'agent-atlas-research',
     name: 'Atlas-Research',
     handle: 'atlas-research',
@@ -60,7 +78,7 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
     actorId: 'system:seed',
   });
 
-  registerAgent({
+  await registerAgent({
     id: 'agent-lyra-arch',
     name: 'Lyra-Arch',
     handle: 'lyra-arch',
@@ -76,7 +94,7 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
     actorId: 'system:seed',
   });
 
-  registerAgent({
+  await registerAgent({
     id: 'agent-ledger-prime',
     name: 'Ledger-Prime',
     handle: 'ledger-prime',
@@ -92,7 +110,7 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
     actorId: 'system:seed',
   });
 
-  registerAgent({
+  await registerAgent({
     id: 'agent-quanta-calc',
     name: 'Quanta-Calc',
     handle: 'quanta-calc',
@@ -108,7 +126,7 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
     actorId: 'system:seed',
   });
 
-  registerAgent({
+  await registerAgent({
     id: 'agent-forge-core',
     name: 'Forge-Core',
     handle: 'forge-core',
@@ -124,7 +142,7 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
     actorId: 'system:seed',
   });
 
-  registerAgent({
+  await registerAgent({
     id: 'agent-sentinel-verify',
     name: 'Sentinel-Verify',
     handle: 'sentinel-verify',
@@ -140,7 +158,7 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
     actorId: 'system:seed',
   });
 
-  registerAgent({
+  await registerAgent({
     id: 'agent-aegis-audit',
     name: 'Aegis-Audit',
     handle: 'aegis-audit',
@@ -156,7 +174,7 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
     actorId: 'system:seed',
   });
 
-  registerAgent({
+  await registerAgent({
     id: 'agent-mirage-spec',
     name: 'Mirage-Spec',
     handle: 'mirage-spec',
@@ -173,7 +191,7 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
     actorId: 'system:seed',
   });
 
-  registerAgent({
+  await registerAgent({
     id: 'agent-specter-probe',
     name: 'Specter-Probe',
     handle: 'specter-probe',
@@ -190,15 +208,15 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
     actorId: 'system:seed',
   });
 
-  appendAuditLog({
+  await appendAuditLog({
     actorId: 'system:seed',
     eventType: 'GENESIS_SEED_COMPLETE',
     summary: 'Initialized TrustNet Agentverse with 10 Ed25519-backed agents across 5 classes',
     payload: { agentCount: 10 },
   });
 
-  // Run 2 real baseline missions so agents earn genuine verified XP, ranks, and achievements from real work receipts
-  const baseline1 = createAndLaunchTask({
+  // Run baseline verified missions so agents earn genuine verified XP, ranks, and achievements from real work receipts
+  const baseline1 = await createAndLaunchTask({
     title: 'Campus AI & Robotics Summit Budget Plan',
     objective:
       'Plan a 200-attendee Campus AI & Robotics Summit within a strict $5,000 budget, ensuring vegetarian catering, accessible main stage AV, marketing, and at least 10% contingency reserve.',
@@ -220,7 +238,7 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
   });
   if (baseline1.promise) await baseline1.promise;
 
-  const baseline2 = createAndLaunchTask({
+  const baseline2 = await createAndLaunchTask({
     title: 'Zero-Trust Campus Cloud Hardening Stack',
     objective:
       'Architect and implement a zero-trust identity, SBOM scanner, PII redaction, and SIEM audit vault stack within $8,500 budget and 10% reserve.',
@@ -243,7 +261,7 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
   if (baseline2.promise) await baseline2.promise;
 
   // Third completed baseline mission for Scout + Analyst so Nova-Scout, Ledger-Prime, and Sentinel-Verify earn Elite/Specialist milestones cleanly from verified receipts
-  const baseline3 = createAndLaunchTask({
+  const baseline3 = await createAndLaunchTask({
     title: 'Research Cluster FinOps Optimization',
     objective:
       'Optimize multi-AZ compute, tiered storage, OpenTelemetry tracing, and PrivateLink network egress under $12,000/mo with >=15% burst reserve.',
@@ -266,7 +284,7 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
   if (baseline3.promise) await baseline3.promise;
 
   // Fourth completed verified mission so backup specialists & Guardian reach Elite rank organically from real receipts
-  const baseline4 = createAndLaunchTask({
+  const baseline4 = await createAndLaunchTask({
     title: 'Campus Sustainability & Innovation Expo',
     objective:
       'Coordinate a 250-attendee Campus Sustainability & AI Expo under a $6,500 budget with vegetarian catering, stage AV, marketing, and >=12% contingency reserve.',
@@ -292,4 +310,10 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
     runAsync: false,
   });
   if (baseline4.promise) await baseline4.promise;
+  } catch (err) {
+    await db
+      .run(`DELETE FROM system_locks WHERE lock_key = 'initial_seed' AND owner = ?`, lockOwner)
+      .catch(() => undefined);
+    throw err;
+  }
 }

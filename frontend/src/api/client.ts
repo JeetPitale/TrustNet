@@ -120,7 +120,18 @@ export const api = {
     requireHumanApproval?: boolean;
     stepDelayMs?: number;
   }) =>
-    request<TaskDetailResponse & { analysisSummary: string }>('/api/paradox/ask', {
+    request<
+      | ({ kind?: 'mission' } & TaskDetailResponse & { analysisSummary: string })
+      | {
+          kind: 'response';
+          intent: 'greeting' | 'unsupported';
+          prompt: string;
+          title: string;
+          reply: string;
+          supportedExamples: string[];
+          executionMode: string;
+        }
+    >('/api/paradox/ask', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

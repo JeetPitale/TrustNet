@@ -33,12 +33,12 @@ function constantTimeEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-export function loginSupervisor(
+export async function loginSupervisor(
   passkey: string,
   supervisorName = 'Dr. Elena Vance (Lead Supervisor)',
-): { token: string; session: SupervisorSession } | null {
+): Promise<{ token: string; session: SupervisorSession } | null> {
   if (!constantTimeEqual(passkey, config.supervisorPasskey)) {
-    appendAuditLog({
+    await appendAuditLog({
       actorId: 'unknown:login-attempt',
       eventType: 'SUPERVISOR_LOGIN_FAILED',
       summary: 'Rejected invalid human supervisor passkey attempt',
@@ -47,18 +47,22 @@ export function loginSupervisor(
     return null;
   }
 
-  const db = getDb();
+  const db = await getDb();
   const rawToken = `tn_sup_${crypto.randomBytes(24).toString('hex')}`;
   const tokenHash = hashToken(rawToken);
   const now = new Date();
   const expiresAt = new Date(now.getTime() + 12 * 60 * 60 * 1000).toISOString();
 
-  db.prepare(
+  await db.run(
     `INSERT INTO human_sessions (token_hash, supervisor_name, role, created_at, expires_at, revoked)
      VALUES (?, ?, 'supervisor', ?, ?, 0)`,
-  ).run(tokenHash, supervisorName, now.toISOString(), expiresAt);
+    tokenHash,
+    supervisorName,
+    now.toISOString(),
+    expiresAt,
+  );
 
-  appendAuditLog({
+  await appendAuditLog({
     actorId: `human:${supervisorName}`,
     eventType: 'SUPERVISOR_LOGIN',
     summary: `Human supervisor session initiated for ${supervisorName}`,
@@ -92,19 +96,23 @@ export function extractBearerOrCookieToken(req: Request): string | null {
   return null;
 }
 
-export function validateSupervisorToken(rawToken: string | null): SupervisorSession | null {
+export async function validateSupervisorToken(
+  rawToken: string | null,
+): Promise<SupervisorSession | null> {
   if (!rawToken) return null;
-  const db = getDb();
+  const db = await getDb();
   const tokenHash = hashToken(rawToken);
-  const row = db
-    .prepare(
-      `SELECT supervisor_name, role, expires_at, revoked FROM human_sessions WHERE token_hash = ?`,
-    )
-    .get(tokenHash) as
-    | { supervisor_name: string; role: string; expires_at: string; revoked: number }
-    | undefined;
+  const row = await db.get<{
+    supervisor_name: string;
+    role: string;
+    expires_at: string;
+    revoked: number;
+  }>(
+    `SELECT supervisor_name, role, expires_at, revoked FROM human_sessions WHERE token_hash = ?`,
+    tokenHash,
+  );
 
-  if (!row || row.revoked === 1) return null;
+  if (!row || Number(row.revoked) === 1) return null;
   if (new Date(row.expires_at).getTime() <= Date.now()) return null;
 
   return {
@@ -114,38 +122,42 @@ export function validateSupervisorToken(rawToken: string | null): SupervisorSess
   };
 }
 
-export function logoutSupervisor(rawToken: string | null): void {
+export async function logoutSupervisor(rawToken: string | null): Promise<void> {
   if (!rawToken) return;
-  const db = getDb();
+  const db = await getDb();
   const tokenHash = hashToken(rawToken);
-  db.prepare(`UPDATE human_sessions SET revoked = 1 WHERE token_hash = ?`).run(tokenHash);
+  await db.run(`UPDATE human_sessions SET revoked = 1 WHERE token_hash = ?`, tokenHash);
 }
 
-export function requireSupervisorAuth(
+export async function requireSupervisorAuth(
   req: AuthenticatedRequest,
   res: Response,
   next: NextFunction,
-): void {
-  const token = extractBearerOrCookieToken(req);
-  const session = validateSupervisorToken(token);
-  if (!session) {
-    res.status(401).json({
-      error: 'Authentication required',
-      code: 'SUPERVISOR_AUTH_REQUIRED',
-      message:
-        'Human Control Center mutations require an active server-authenticated supervisor session.',
-    });
-    return;
+): Promise<void> {
+  try {
+    const token = extractBearerOrCookieToken(req);
+    const session = await validateSupervisorToken(token);
+    if (!session) {
+      res.status(401).json({
+        error: 'Authentication required',
+        code: 'SUPERVISOR_AUTH_REQUIRED',
+        message:
+          'Human Control Center mutations require an active server-authenticated supervisor session.',
+      });
+      return;
+    }
+    req.supervisor = session;
+    next();
+  } catch (err) {
+    next(err);
   }
-  req.supervisor = session;
-  next();
 }
 
 /**
  * Verifies that an agent action is authentically issued by the claimed agent,
  * not quarantined, and possesses the required scoped permission.
  */
-export function authorizeAgentAction(params: {
+export async function authorizeAgentAction(params: {
   claimedAgentId: string;
   requiredPermission: AgentPermissionScope;
   bearerToken?: string;
@@ -153,8 +165,8 @@ export function authorizeAgentAction(params: {
   signature?: string;
   taskId?: string | null;
   subtaskId?: string | null;
-}): { authorized: boolean; status: number; code?: string; reason?: string; agent?: AgentDNA; securityEventId?: string } {
-  const claimedAgent = getAgentById(params.claimedAgentId);
+}): Promise<{ authorized: boolean; status: number; code?: string; reason?: string; agent?: AgentDNA; securityEventId?: string }> {
+  const claimedAgent = await getAgentById(params.claimedAgentId);
   if (!claimedAgent) {
     return {
       authorized: false,
@@ -166,10 +178,10 @@ export function authorizeAgentAction(params: {
 
   // Token identity binding check (catches agent A presenting A's token while claiming to be B)
   if (params.bearerToken) {
-    const tokenOwner = getAgentPrivateByToken(params.bearerToken);
+    const tokenOwner = await getAgentPrivateByToken(params.bearerToken);
     if (!tokenOwner || tokenOwner.id !== params.claimedAgentId) {
       const attackerId = tokenOwner?.id || null;
-      const sec = recordSecurityEvent({
+      const sec = await recordSecurityEvent({
         eventType: 'IMPERSONATION_ATTEMPT',
         severity: 'critical',
         agentId: attackerId,
@@ -186,7 +198,7 @@ export function authorizeAgentAction(params: {
         reputationDelta: attackerId ? -15 : 0,
       });
       if (attackerId) {
-        adjustAgentReputation({
+        await adjustAgentReputation({
           agentId: attackerId,
           delta: -15,
           reason: `Impersonation attempt targeting ${claimedAgent.name}`,
@@ -207,13 +219,13 @@ export function authorizeAgentAction(params: {
 
   // Cryptographic Ed25519 signature verification when signature is provided
   if (params.signature !== undefined) {
-    const sigCheck = verifyAgentSignature(
+    const sigCheck = await verifyAgentSignature(
       params.claimedAgentId,
       params.signedPayload,
       params.signature,
     );
     if (!sigCheck.valid) {
-      const sec = recordSecurityEvent({
+      const sec = await recordSecurityEvent({
         eventType: 'IMPERSONATION_ATTEMPT',
         severity: 'critical',
         agentId: null,
@@ -241,7 +253,7 @@ export function authorizeAgentAction(params: {
 
   // Quarantine / availability check
   if (claimedAgent.isQuarantined || claimedAgent.availability === 'quarantined') {
-    const sec = recordSecurityEvent({
+    const sec = await recordSecurityEvent({
       eventType: 'PERMISSION_VIOLATION',
       severity: 'warning',
       agentId: claimedAgent.id,
@@ -263,7 +275,7 @@ export function authorizeAgentAction(params: {
 
   // Scoped permission enforcement
   if (!claimedAgent.permissions.includes(params.requiredPermission)) {
-    const sec = recordSecurityEvent({
+    const sec = await recordSecurityEvent({
       eventType: 'PERMISSION_VIOLATION',
       severity: 'warning',
       agentId: claimedAgent.id,
@@ -278,7 +290,7 @@ export function authorizeAgentAction(params: {
       },
       reputationDelta: -5,
     });
-    adjustAgentReputation({
+    await adjustAgentReputation({
       agentId: claimedAgent.id,
       delta: -5,
       reason: `Unauthorized scope invocation (${params.requiredPermission})`,
