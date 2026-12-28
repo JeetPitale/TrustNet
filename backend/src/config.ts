@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -5,6 +6,11 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '../..');
+
+const envPath = path.join(ROOT_DIR, '.env');
+if (fs.existsSync(envPath) && typeof process.loadEnvFile === 'function') {
+  process.loadEnvFile(envPath);
+}
 
 export type LlmMode = 'deterministic' | 'gemini' | 'openai';
 
@@ -15,9 +21,15 @@ function resolveLlmMode(): LlmMode {
   return 'deterministic';
 }
 
+function resolvePort(): number {
+  const parsed = Number(process.env.PORT || 3001);
+  return Number.isInteger(parsed) && parsed > 0 && parsed < 65536 ? parsed : 3001;
+}
+
 export const config = {
   rootDir: ROOT_DIR,
-  port: Number(process.env.PORT || 3001),
+  host: process.env.HOST?.trim() || undefined,
+  port: resolvePort(),
   dbPath: process.env.DB_PATH
     ? path.resolve(ROOT_DIR, process.env.DB_PATH)
     : path.join(ROOT_DIR, 'data', 'trustnet.db'),

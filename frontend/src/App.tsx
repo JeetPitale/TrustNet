@@ -193,6 +193,7 @@ export function App() {
       void refreshAll();
     };
 
+    source.addEventListener('connected', onStateEvent);
     source.addEventListener('agent:teleport', onTeleport);
     source.addEventListener('paradox:state', onStateEvent);
     source.addEventListener('agent:updated', onStateEvent);

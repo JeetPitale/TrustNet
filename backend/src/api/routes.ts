@@ -51,6 +51,11 @@ function paramStr(val: string | string[]): string {
   return Array.isArray(val) ? val[0] : val;
 }
 
+function isHttpsRequest(req: Request): boolean {
+  const forwardedProto = req.get('x-forwarded-proto')?.split(',')[0].trim();
+  return req.secure || forwardedProto === 'https';
+}
+
 const permissionScopeSchema = z.enum([
   'task:read',
   'research:execute',
@@ -76,6 +81,7 @@ apiRouter.get('/events', (req: Request, res: Response) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
 
   res.write(
@@ -132,7 +138,7 @@ apiRouter.post('/auth/login', (req: Request, res: Response) => {
   res.cookie('trustnet_session', login.token, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: config.isProduction,
+    secure: isHttpsRequest(req),
     maxAge: 12 * 60 * 60 * 1000,
     path: '/',
   });
@@ -147,7 +153,11 @@ apiRouter.post('/auth/login', (req: Request, res: Response) => {
 apiRouter.post('/auth/logout', (req: Request, res: Response) => {
   const token = extractBearerOrCookieToken(req);
   logoutSupervisor(token);
-  res.clearCookie('trustnet_session', { path: '/' });
+  res.clearCookie('trustnet_session', {
+    path: '/',
+    sameSite: 'lax',
+    secure: isHttpsRequest(req),
+  });
   res.json({ authenticated: false });
 });
 
@@ -681,4 +691,9 @@ apiRouter.post('/security-lab/run/:scenarioId', async (req: Request, res: Respon
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }
+});
+
+// Keep unmatched /api/* responses strictly JSON rather than falling through to SPA HTML.
+apiRouter.use((_req: Request, res: Response) => {
+  res.status(404).json({ error: 'API route not found' });
 });

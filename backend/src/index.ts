@@ -9,6 +9,7 @@ import { apiRouter } from './api/routes.js';
 
 export function createApp() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(cors({ origin: true, credentials: true }));
   app.use(express.json({ limit: '1mb' }));
 
@@ -31,9 +32,24 @@ async function startServer() {
   await seedDatabaseIfEmpty();
 
   const app = createApp();
-  app.listen(config.port, () => {
-    console.log(`[TrustNet] Backend running on http://localhost:${config.port}`);
+  const onListen = () => {
+    const hostLabel = config.host || 'localhost';
+    console.log(`[TrustNet] Backend running on http://${hostLabel}:${config.port}`);
     console.log(`[TrustNet] Execution mode: ${config.llmMode}`);
+  };
+  const server = config.host
+    ? app.listen(config.port, config.host, onListen)
+    : app.listen(config.port, onListen);
+
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(
+        `[TrustNet] Port ${config.port} is already in use. Stop the conflicting process or start with another port (e.g. PORT=${config.port + 1}).`,
+      );
+    } else {
+      console.error('[TrustNet] Server listen error:', err);
+    }
+    process.exit(1);
   });
 }
 
