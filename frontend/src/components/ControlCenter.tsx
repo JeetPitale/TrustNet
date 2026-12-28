@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   KeyRound,
@@ -68,8 +68,14 @@ export const ControlCenter: React.FC<Props> = ({
   onOpenPassport,
   onReplayMission,
 }) => {
-  const [passkey, setPasskey] = useState(sessionInfo.demoPasskeyHint || 'trustnet-admin-2026');
+  const [passkey, setPasskey] = useState(sessionInfo.demoPasskeyHint || '');
   const [supervisorName, setSupervisorName] = useState('Commander Elena Vance');
+
+  useEffect(() => {
+    if (!passkey && sessionInfo.demoPasskeyHint) {
+      setPasskey(sessionInfo.demoPasskeyHint);
+    }
+  }, [sessionInfo.demoPasskeyHint, passkey]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [showRegister, setShowRegister] = useState(false);
