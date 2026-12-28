@@ -5,13 +5,14 @@
   "outputDirectory": "frontend/dist",
   "regions": ["iad1"],
   "functions": {
-    "api/[...route].mjs": {
+    "api/index.mjs": {
       "maxDuration": 60,
       "excludeFiles": "{frontend,tests,data,scripts,3D_Model,.git}/**"
     }
   },
   "rewrites": [
-    { "source": "/api", "destination": "/api/[...route]" },
+    { "source": "/api/(.*)", "destination": "/api/index?__path=/api/$1" },
+    { "source": "/api", "destination": "/api/index?__path=/api/health" },
     { "source": "/((?!api(?:/|$)|3D_Model/|assets/|favicon|icon-|manifest).*)", "destination": "/index.html" }
   ]
 }
