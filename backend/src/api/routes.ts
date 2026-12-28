@@ -6,6 +6,7 @@ import {
   extractBearerOrCookieToken,
   loginSupervisor,
   logoutSupervisor,
+  requireAdminSupervisor,
   requireSupervisorAuth,
   validateSupervisorToken,
   type AuthenticatedRequest,
@@ -251,6 +252,7 @@ apiRouter.get(
 apiRouter.post(
   '/agents',
   requireSupervisorAuth,
+  requireAdminSupervisor,
   ah(async (req: AuthenticatedRequest, res: Response) => {
     const schema = z.object({
       name: z.string().min(2).max(60),
@@ -294,6 +296,7 @@ apiRouter.get(
 apiRouter.patch(
   '/agents/:id/permissions',
   requireSupervisorAuth,
+  requireAdminSupervisor,
   ah(async (req: AuthenticatedRequest, res: Response) => {
     const schema = z.object({
       permissions: z.array(permissionScopeSchema),

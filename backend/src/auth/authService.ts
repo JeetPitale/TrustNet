@@ -35,14 +35,29 @@ function constantTimeEqual(a: string, b: string): boolean {
 
 export async function loginSupervisor(
   passkey: string,
-  supervisorName = 'Dr. Elena Vance (Lead Supervisor)',
+  supervisorName?: string,
 ): Promise<{ token: string; session: SupervisorSession } | null> {
-  if (!constantTimeEqual(passkey, config.supervisorPasskey)) {
+  const matchedRole: 'supervisor' | 'demo_tester' | null = constantTimeEqual(
+    passkey,
+    config.supervisorPasskey,
+  )
+    ? 'supervisor'
+    : config.demoTestPasskey && constantTimeEqual(passkey, config.demoTestPasskey)
+      ? 'demo_tester'
+      : null;
+
+  const effectiveName =
+    supervisorName?.trim() ||
+    (matchedRole === 'demo_tester'
+      ? 'Demo Evaluator (Test Session)'
+      : 'Dr. Elena Vance (Lead Supervisor)');
+
+  if (!matchedRole) {
     await appendAuditLog({
       actorId: 'unknown:login-attempt',
       eventType: 'SUPERVISOR_LOGIN_FAILED',
       summary: 'Rejected invalid human supervisor passkey attempt',
-      payload: { supervisorName },
+      payload: { supervisorName: effectiveName },
     });
     return null;
   }
@@ -55,25 +70,26 @@ export async function loginSupervisor(
 
   await db.run(
     `INSERT INTO human_sessions (token_hash, supervisor_name, role, created_at, expires_at, revoked)
-     VALUES (?, ?, 'supervisor', ?, ?, 0)`,
+     VALUES (?, ?, ?, ?, ?, 0)`,
     tokenHash,
-    supervisorName,
+    effectiveName,
+    matchedRole,
     now.toISOString(),
     expiresAt,
   );
 
   await appendAuditLog({
-    actorId: `human:${supervisorName}`,
+    actorId: `human:${effectiveName}`,
     eventType: 'SUPERVISOR_LOGIN',
-    summary: `Human supervisor session initiated for ${supervisorName}`,
-    payload: { expiresAt },
+    summary: `Human ${matchedRole === 'demo_tester' ? 'demo tester' : 'supervisor'} session initiated for ${effectiveName}`,
+    payload: { role: matchedRole, expiresAt },
   });
 
   return {
     token: rawToken,
     session: {
-      supervisorName,
-      role: 'supervisor',
+      supervisorName: effectiveName,
+      role: matchedRole,
       expiresAt,
     },
   };
@@ -151,6 +167,21 @@ export async function requireSupervisorAuth(
   } catch (err) {
     next(err);
   }
+}
+
+export function requireAdminSupervisor(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction,
+): void {
+  if (!req.supervisor || req.supervisor.role !== 'supervisor') {
+    res.status(403).json({
+      error: 'Lead Commander passkey required for permanent registry or RBAC permission changes',
+      code: 'ADMIN_ROLE_REQUIRED',
+    });
+    return;
+  }
+  next();
 }
 
 /**

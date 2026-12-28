@@ -75,6 +75,35 @@ describe('TrustNet Security Controls, Auth & Adversarial Lab', () => {
     const loginJson = (await goodLogin.json()) as { token: string };
     assert.ok(loginJson.token);
 
+    // Scoped Demo Test login succeeds for oversight while permanent admin agent creation is blocked (403)
+    const demoLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passkey: config.demoTestPasskey, supervisorName: 'Demo Evaluator' }),
+    });
+    assert.equal(demoLogin.status, 200);
+    const demoJson = (await demoLogin.json()) as { token: string; session: { role: string } };
+    assert.equal(demoJson.session.role, 'demo_tester');
+
+    const demoBlockedAdmin = await fetch(`${baseUrl}/api/agents`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${demoJson.token}`,
+      },
+      body: JSON.stringify({
+        name: 'RogueDemoAgent',
+        handle: 'rogue-demo',
+        owner: 'Demo',
+        roleCategory: 'research',
+        specialization: 'Test',
+        bio: 'Test agent registration',
+        capabilities: ['research'],
+        permissions: ['task:read'],
+      }),
+    });
+    assert.equal(demoBlockedAdmin.status, 403);
+
     // Check scoped permission enforcement when agent lacks scope
     const scopeCheck = await authorizeAgentAction({
       claimedAgentId: 'agent-nova-scout',

@@ -26,6 +26,8 @@ function resolvePort(): number {
   return Number.isInteger(parsed) && parsed > 0 && parsed < 65536 ? parsed : 3001;
 }
 
+const isProduction = process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
+
 export const config = {
   rootDir: ROOT_DIR,
   host: process.env.HOST?.trim() || undefined,
@@ -38,9 +40,11 @@ export const config = {
     process.env.TRUSTNET_SESSION_SECRET ||
     crypto.createHash('sha256').update(`trustnet-local-${ROOT_DIR}`).digest('hex'),
   supervisorPasskey: process.env.TRUSTNET_SUPERVISOR_PASSKEY || 'trustnet-admin-2026',
+  demoTestPasskey:
+    process.env.TRUSTNET_DEMO_PASSKEY?.trim() || (isProduction ? '' : 'trustnet-demo-test-2026'),
   llmMode: resolveLlmMode(),
   geminiApiKey: process.env.GEMINI_API_KEY || '',
   openaiApiKey: process.env.OPENAI_API_KEY || '',
   isServerless: process.env.VERCEL === '1',
-  isProduction: process.env.NODE_ENV === 'production' || process.env.VERCEL === '1',
+  isProduction,
 };

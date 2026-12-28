@@ -625,7 +625,8 @@ export function App() {
             >
               {sessionInfo.authenticated ? (
                 <>
-                  <Unlock className="h-3 w-3" /> COMMANDER
+                  <Unlock className="h-3 w-3" />{' '}
+                  {sessionInfo.session?.role === 'demo_tester' ? 'DEMO TESTER' : 'COMMANDER'}
                 </>
               ) : (
                 <>
