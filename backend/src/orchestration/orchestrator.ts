@@ -505,6 +505,7 @@ async function updateTaskStatus(
   const db = await getDb();
   const now = new Date().toISOString();
   const existing = await db.get<{
+    status: TaskStatus;
     progress_pct: number;
     mission_phase: string;
     paradox_summary: string | null;
@@ -512,10 +513,11 @@ async function updateTaskStatus(
     error_summary: string | null;
     completed_at: string | null;
   }>(
-    'SELECT progress_pct, mission_phase, paradox_summary, final_result_json, error_summary, completed_at FROM tasks WHERE id = ?',
+    'SELECT status, progress_pct, mission_phase, paradox_summary, final_result_json, error_summary, completed_at FROM tasks WHERE id = ?',
     taskId,
   );
   if (!existing) return;
+  if (existing.status === 'stopped' && status !== 'stopped') return;
 
   await db.run(
     `UPDATE tasks
@@ -527,7 +529,7 @@ async function updateTaskStatus(
          error_summary = ?,
          completed_at = ?,
          updated_at = ?
-     WHERE id = ?`,
+     WHERE id = ?${status === 'stopped' ? '' : " AND status <> 'stopped'"}`,
     status,
     progressPct ?? existing.progress_pct,
     extra?.missionPhase || existing.mission_phase || 'collaborating',
@@ -1764,6 +1766,11 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
     ? `Paradox coordinated ${researchAgent.name} (${researchAgent.agentClass}), ${budgetAgent.name} (${budgetAgent.agentClass}), and Guardian ${verifyAgent.name} inside HQ. Comparison evaluated "${cmpA}" vs "${cmpB}" against [${cmpCriteria}]; certified winner "${cmpB}" scored ${verifyOutput.auditedTotal}/100 (runner-up ${budgetOutput.contingencyPct}/100).`
     : `Paradox coordinated ${researchAgent.name} (${researchAgent.agentClass}), ${budgetAgent.name} (${budgetAgent.agentClass}), and Guardian ${verifyAgent.name} inside HQ. Approved $${verifyOutput.auditedTotal.toLocaleString()} out of $${constraints.maxBudget.toLocaleString()} ($${verifyOutput.contingencyReserve.toLocaleString()} reserve) across ${budgetOutput.selectedItems.length} verified items.`;
 
+  if ((await checkPauseOrStop(taskId)) === 'stopped') {
+    await releaseTaskAgents(taskId);
+    return;
+  }
+
   await postSignedAgentMessage({
     taskId,
     senderId: (await getAgentById('agent-paradox')) ? 'agent-paradox' : verifyAgent.id,
@@ -1773,6 +1780,11 @@ async function executeTaskWorkflow(taskId: string, stepDelayMs: number): Promise
     payload: finalResult,
     executionMode: verifyOutput.executionMode,
   });
+
+  if ((await checkPauseOrStop(taskId)) === 'stopped') {
+    await releaseTaskAgents(taskId);
+    return;
+  }
 
   const completedAt = new Date().toISOString();
   await updateTaskStatus(taskId, 'completed', 100, {
